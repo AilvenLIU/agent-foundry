@@ -1,0 +1,34 @@
+[project]
+name = "@PROJECT@"
+version = "0.1.0"
+description = ""
+readme = "README.md"
+requires-python = ">=3.10"
+
+[dependency-groups]
+# pyyaml is for .agents/bin/agent-roadmap.
+dev = ["mypy", "pytest", "pyyaml", "ruff"]
+
+[tool.poetry]
+packages = [{ include = "@PACKAGE@", from = "src" }]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+# D100 and D104 ask every module and package for its one-line header.
+select = ["ARG", "B", "BLE", "C4", "D100", "D104", "E", "ERA", "F", "I", "N", "PTH", "RET", "SIM", "UP", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ARG"] # fixtures requested only for their effect
+
+[tool.mypy]
+files = ["src"]
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

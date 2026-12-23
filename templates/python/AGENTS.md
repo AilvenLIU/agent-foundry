@@ -1,16 +1,14 @@
 ## Python
 
-- Poetry owns the environment and dependencies. Python 3.10+ via pyenv; Poetry from
-  pipx at `~/.local/bin/poetry` (not the curl installer or brew); `poetry.toml` sets
-  `virtualenvs.in-project = true`.
-- Never run `pip`, `python -m pip`, bare `python`, or a hand-made venv. Use
-  `.agents/bin/agent-dependency add <pkg> [--dev]` (Poetry underneath) and `poetry run python|pytest|ruff|mypy`.
-  Commit `poetry.lock` together with `pyproject.toml`.
-- A custom package source must be HTTPS, carry no credentials in files, and set an
-  explicit priority. Changing an index is a supply-chain decision: ask first.
-- Layout: `src/<package>/` and `tests/`.
-- Tools: `ruff format` and `ruff check` (line length 100), pytest. Type-hint public
-  functions; mypy runs in pre-commit as configured in `pyproject.toml`.
-- No bare `except:`, no mutable default arguments. Catch specific exceptions and do
-  not swallow them. Docstrings only where the signature does not explain itself.
-- Interpreter or Poetry trouble: use `/python-env-setup`.
+- Poetry owns the environment and dependencies; Python 3.10+ comes from pyenv, Poetry from pipx.
+  Use `poetry add [--group dev] <package>` and `poetry run ...`, never `pip install`, the system
+  interpreter or a hand-made venv. Commit `poetry.lock` together with `pyproject.toml`.
+- Changing a package index is a supply-chain decision: ask first. An index is HTTPS, has an
+  explicit priority and never carries credentials in a file.
+- Layout: `src/<package>/` and `tests/`. Tool settings live in `pyproject.toml`; do not repeat
+  them on the command line.
+- Type-hint public functions.
+- Once the package has layers, declare them in `[tool.importlinter]` with a `layers` and an
+  `acyclic_siblings` contract. The gate then runs `lint-imports`, which also sees imports inside
+  functions but not dynamic ones.
+- Broken interpreter, wrong Python or a misplaced environment: use the `python-env` skill.

@@ -1,0 +1,20 @@
+# Secrets and personal settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.claude/settings.local.json
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Scratch output
+*.log
+*.tmp
+*.bak
+*.orig

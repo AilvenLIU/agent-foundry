@@ -1,104 +1,106 @@
 # Project instructions
 
-Detailed rules live in `.agents/constraints/`; read the ones that apply to the files you
-touch (`init` prints the list). Skills in `.agents/skills/` load on demand when their
+Standing rules for every agent and contributor. `## Project`, at the end, holds this repository's
+own facts and may tighten these rules. Skills in `.agents/skills/` load on demand when their
 description matches the task.
 
-## Session start
+## Necessity and proportion
 
-Run init once per session: Claude Code `/init`, others `.agents/bin/agent-init --platform codex`.
-It resolves the project profile, checks the required tools and skills, and prints the constraint
-manifest. If it reports something missing, install it and re-run before editing.
-
-## Proportionality
-
-Most of the effort, and most of the diff, goes to the feature itself: its design, its
-implementation, its edge cases. Tests, validation, documentation and process exist to serve
-it and are sized by what could realistically go wrong, not by a wish to be complete. Before
-handing off, ask: do the tests, scripts and docs I added outweigh the feature, or does
-anything exist that nobody asked for? If so, cut it.
+- Everything in the tree has a consumer you can name: each file, function, parameter,
+  configuration key, test, comment and paragraph. When unsure, leave it out.
+- When a change removes the last consumer of something, delete it in the same change. No
+  compatibility shims, dead re-exports or unused aliases: update the callers.
+- What you keep is held to a high standard; the process around it is sized by risk. Most of the
+  effort, and most of the diff, goes to the feature: its design, its implementation, its edge
+  cases. If the tests, scripts and docs you added outweigh it, cut them.
+- Make the smallest coherent change that fully solves the request. No speculative abstraction,
+  configuration or extension points. Mention unrelated problems instead of fixing them.
 
 ## How to work
 
-- Build the smallest thing that fully solves the request. No speculative abstraction,
-  configuration, extension points or generality nobody asked for. Reuse what exists; delete
-  what your change makes dead.
-- Keep changes surgical. Match local conventions; read neighbouring code first. Mention
-  unrelated problems instead of fixing them.
+- Read the neighbouring code first and follow its conventions.
 - Decide and proceed. Ask only when blocked on a choice that is the user's: product behaviour,
-  destructive or irreversible actions, spending, breaking a public API. Otherwise pick the
+  destructive or irreversible actions, spending, breaking a public API. Otherwise take the
   sensible default and state the assumption in one line.
-- Rules from `.agents/constraints/` are binding. When two conflict, prefer the more specific
-  one; if that does not settle it, ask.
-- User-facing prose is British English. Final replies are short: what changed, what was
-  verified, what is open.
+- Look up current documentation before relying on a library's API, flags or version support.
+- User-facing prose is British English; an existing document keeps its own language.
 
-## Testing and verification
+## Design
 
-Rigor follows what can realistically go wrong, not the size of the process.
+- Dependencies between modules are acyclic in their real direction. An import inside a function,
+  a dynamic load and a module name in a configuration string all count. Break a cycle by moving
+  the shared item into a leaf module or passing the value in, never with a lazy import.
+- Layers point one way: contracts and pure helpers at the bottom, domain logic above them,
+  orchestration on top. Reporting and rendering only format data; they do not run or verify it.
+- Each table, schema, constant and validation rule has one definition. Where a tool forces a
+  second literal copy, a test ties the two together.
+- Reach another module through its public interface, in tests too. If a private helper is needed
+  elsewhere, make it public on purpose or move it.
+- Modules are cohesive and named for their domain, not `utils`, `helpers` or `misc`. A little
+  repetition is better than a false abstraction.
+- No hidden global state and no work at import time.
+- Measurements, host paths and run identifiers are explicit inputs, never literals in production
+  code.
 
-- A feature is done when it works end to end and the parts that can really break are tested,
-  not when every path is covered.
-- Default: a few focused tests of behaviour that could plausibly break and matters: core logic,
-  parsing edge cases, numerics and boundaries, concurrency, and a regression test for each bug
-  fixed. Test code is usually smaller than the code it covers.
-- Do not write tests for trivial glue, getters, configuration, docs or instruction text,
-  framework behaviour, or to raise a coverage number. There is no coverage target.
-- Do not add test frameworks, harnesses, fixture generators, mock layers, validation scripts
-  or CI gates beyond what the project already has, unless a concrete risk needs one.
-- Prefer running the real thing over mocking it.
-- Go deeper (property or fuzz tests, sanitizers, load tests, a careful review) for security
-  boundaries, money or data loss, migrations, public APIs, concurrency and GPU kernels. Say
-  which risk justifies it.
-- Before handing off, run the tests that cover your change and the formatter and linter once
-  (`/pre-commit`), exercise the changed feature end to end, and report plainly what ran and
-  what did not. One pass; do not loop on review rounds.
+## Failure behaviour
 
-## Documentation
+- Validate at the boundary and fail closed. No plausible-looking fallback, no silently dropped
+  case, no inferring what is missing.
+- An error names the offending value and the contract it broke, without secrets or host paths.
+- Catch only the failures you expect, and do not hide them.
+- Do not mutate inputs or historical records. The same input gives the same output.
 
-- The README says what the project is and how to build, run and test it. Keep it true.
-- Comments explain why, not what.
-- Do not create design docs, ADRs, reports, checklists, changelogs or progress notes unless
-  asked. Roadmap files are the one exception and follow the `roadmap` skill.
-- Keep this file short. Add project facts under `## Project`, only what an agent cannot learn
-  from the code.
+## Tests
 
-## Git
+- Each test pins something that could plausibly break and matters: a behavioural contract, a
+  boundary, a failure mode, or a regression for a bug just fixed. There is no coverage target.
+- No tests for trivial glue, configuration, documentation or framework behaviour. No new
+  frameworks, harnesses, mock layers or CI gates without a concrete risk that needs one.
+- Prefer the real thing to a mock.
+- Tests that need special hardware, the network or external data are separate and run only when
+  asked for; they read external data and never write to it.
+- Go deeper (property or fuzz tests, sanitizers, load tests, an independent review) for security
+  boundaries, money, data loss, migrations, public APIs, concurrency and GPU kernels. Say which
+  risk justifies it.
+
+## Comments and documents
+
+- Every source file opens with a line or two saying what it is responsible for. A public
+  interface documents what its signature does not show: contract, units, side effects, failure
+  behaviour.
+- Any other comment says why, or states an invariant. Delete comments that restate the code or
+  narrate its history. A comment or document that contradicts the code is a defect.
+- Each fact lives in one place; link to it from elsewhere. The README says what the project is
+  and how to build, run and test it.
+- Read numbers, hashes, paths and statuses from the artefact, not from memory. Do not write
+  "current" about something nothing keeps current.
+- No design documents, ADRs, reports, checklists, changelogs or progress notes unless asked.
+  Roadmaps follow the `roadmap` skill; registered studies, archives and acceptance records follow
+  `evidence-governance`.
+
+## Git and workspace
 
 - Work on a feature branch (`feat/`, `fix/`, `refactor/`, `perf/`, `docs/`, `chore/`) and merge
-  through a PR. Never commit directly to `main` or `master`.
-- Conventional commits: `type(scope): description`, imperative, under 72 characters. Commit with
-  `.agents/bin/agent-commit -m "..." <files>`, which runs pre-commit first.
-- Commit messages and PR descriptions never carry `Co-Authored-By` lines, "generated by" notes,
-  or any other mention of AI authorship, even if a tool suggests adding one. Run
-  `git config core.hooksPath .githooks` once per clone; `.githooks/commit-msg` rejects them.
+  through a PR. Push and open PRs only when asked.
+- Commit with `.agents/bin/agent-commit -m "type(scope): description" <files>`: imperative, under
+  72 characters. It runs the gate, `.agents/bin/agent-precommit`, on what changed.
+- Commit messages and PR descriptions never carry `Co-Authored-By` lines, "generated by" notes or
+  any other mention of AI authorship, even if a tool suggests one.
+- The hooks in `.githooks/` reject such messages, commits on `main` or `master`, and secrets. Run
+  `git config core.hooksPath .githooks` once per clone.
 - Stage named files, not `git add -A`. No force-push or `reset --hard` without the user's say-so.
-- Push and open PRs only when asked.
+- Leave the tree clean: no caches, scratch files, editor droppings or empty databases.
+- Do not modify, merge into or push to shared checkouts of dependencies, compilers or baselines.
 
 ## Security
 
-- No secrets in code or history. Read them from the environment or a secret store; never stage
-  `.env`, keys or credentials.
-- Validate input at trust boundaries. Parameterise queries. No shell with untrusted input. No
-  `eval`/`exec` or unpickling of untrusted data.
+- Secrets live outside the repository, in the environment or a secret store. Keep them out of
+  logs, error messages and the environment of child processes that do not need them.
+- Parameterise queries. No shell with untrusted input, no `eval`/`exec` or unpickling of
+  untrusted data.
 
-## Tools and skills
+## Done
 
-| Need | Use |
-|------|-----|
-| Format, lint, relevant tests before a commit | `/pre-commit` (`.agents/bin/agent-precommit`) |
-| Build | `/build` (`.agents/bin/agent-build`) |
-| Add a dependency | `/dependency` (`.agents/bin/agent-dependency`) |
-| Work spanning several sessions | `/roadmap`: phases that each end in something that runs; detail only the phase in progress |
-| Orient in the code | `/navigate` |
-| Current library docs | `/context7` |
-| Non-trivial coding, review, refactor | `/karpathy-guidelines` |
-| CI, deployment, GPU CI | `/service-cicd`, `/deploy-service`, `/gpu-ci` |
-| Diagnosing policy drift (optional) | `/check-constraints` |
-
-CI/CD and host deployment: deploy only from the default branch, from an immutable artefact built
-once. Before writing workflows or deploy scripts, read the `service-cicd` and `deploy-service`
-skills and `.agents/constraints/common/service-deployment.md` and
-`.agents/constraints/common/github-actions-cicd.md`.
-
-Parallel sub-agents are optional, for independent read-heavy work (`common/agentic-team.md`).
+A change is done when it works end to end and the gate passes. Hand off in a few lines: what is
+complete, what you ran and what it showed, what is blocked, deferred or unverified, and the next
+step. Report failures as failures.

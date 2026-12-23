@@ -1,45 +1,504 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Phased, dependency-ordered roadmaps in agent_roadmaps/, for work that spans sessions.
 
-if [[ $# -lt 1 ]]; then
-  echo "Usage: .agents/bin/agent-roadmap <check|create|status|update|handoff|complete|validate> [args]" >&2
-  exit 1
-fi
+Each phase is a folder with ROADMAP.md (goal, "done when", scope) and roadmap.yml, the only
+record of state. Every command checks all phases, and a change that would leave them
+inconsistent is refused before anything is written.
+"""
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=/dev/null
-source "$SCRIPT_DIR/_agent_common.sh"
-REPO_ROOT="$(agent_repo_root)"
-ROADMAP_SCRIPTS="$REPO_ROOT/.agents/scripts/roadmap"
+import argparse
+import datetime
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
-command="$1"
-shift || true
+ROOT = Path(__file__).resolve().parents[2]
+WORKSPACE = ROOT / "agent_roadmaps"
 
-case "$command" in
-  check)
-    run_agent_python "$REPO_ROOT" "$ROADMAP_SCRIPTS/check.py" "$@"
-    ;;
-  create)
-    run_agent_python "$REPO_ROOT" "$ROADMAP_SCRIPTS/create.py" "$@"
-    ;;
-  status)
-    run_agent_python "$REPO_ROOT" "$ROADMAP_SCRIPTS/status.py" "$@"
-    ;;
-  update)
-    run_agent_python "$REPO_ROOT" "$ROADMAP_SCRIPTS/update.py" "$@"
-    ;;
-  handoff)
-    run_agent_python "$REPO_ROOT" "$ROADMAP_SCRIPTS/handoff.py" "$@"
-    ;;
-  complete)
-    run_agent_python "$REPO_ROOT" "$ROADMAP_SCRIPTS/complete.py" "$@"
-    ;;
-  validate)
-    run_agent_python "$REPO_ROOT" "$ROADMAP_SCRIPTS/validate_schema.py" "$@"
-    ;;
-  *)
-    echo "Unknown roadmap command: $command" >&2
-    echo "Supported: check, create, status, update, handoff, complete, validate" >&2
-    exit 1
-    ;;
-esac
+try:
+    import yaml
+except ModuleNotFoundError:
+    project_python = ROOT / ".venv" / "bin" / "python"
+    if project_python.exists() and Path(sys.prefix) != ROOT / ".venv":
+        os.execv(project_python, [str(project_python), __file__, *sys.argv[1:]])
+    sys.exit("agent-roadmap needs PyYAML: `poetry add --group dev pyyaml` or the system package")
+
+PHASE_KEYS = {"phase", "name", "status", "depends_on_phases", "tasks", "focus"}
+STATUS_KEYS = {"active", "blocked", "started_at", "completed_at"}
+TASK_KEYS = {"id", "title", "description", "status", "effort", "key_files", "depends_on"}
+TASK_STATUSES = {"pending", "active", "completed", "blocked"}
+EFFORTS = {"low", "medium", "high"}
+SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+
+README = """# Roadmap
+
+{goal}
+
+## Decisions
+
+Settled choices that bind every phase, one line each.
+"""
+PHASE_GUIDE = """# {title}
+
+**Goal**:
+
+**Done when**: run ... and see ...
+
+## Scope
+
+In:
+
+Out:
+"""
+
+
+class RoadmapError(Exception):
+    """The roadmap state, or the requested change to it, is invalid."""
+
+
+class Phase:
+    """One phase folder and its parsed roadmap.yml."""
+
+    def __init__(self, folder: Path, data: dict) -> None:
+        self.folder = folder
+        self.data = data
+
+    @property
+    def name(self) -> str:
+        return self.folder.name
+
+    @property
+    def number(self) -> int:
+        return int(self.name.split("-")[1])
+
+    @property
+    def status(self) -> dict:
+        return self.data["status"]
+
+    @property
+    def tasks(self) -> list[dict]:
+        return self.data["tasks"]
+
+    @property
+    def focus(self) -> dict:
+        return self.data["focus"]
+
+    @property
+    def active(self) -> bool:
+        return self.status["active"]
+
+    @property
+    def completed(self) -> bool:
+        return all(task["status"] == "completed" for task in self.tasks)
+
+    @property
+    def state(self) -> str:
+        if self.completed:
+            return "completed"
+        if self.active:
+            return "blocked" if self.status["blocked"] else "active"
+        return "pending"
+
+    def unmet(self, task: dict) -> list[str]:
+        done = {other["id"] for other in self.tasks if other["status"] == "completed"}
+        return [dependency for dependency in task["depends_on"] if dependency not in done]
+
+    def activate(self, task: dict | None) -> None:
+        """Make `task` the only active task and the focus; None leaves the phase without one."""
+        for other in self.tasks:
+            if other["status"] == "active":
+                other["status"] = "pending"
+        if task:
+            task["status"] = "active"
+        self.focus["current_task"] = task["id"] if task else None
+        self.status["blocked"] = task is None and not self.completed
+
+
+# --- Reading and checking -------------------------------------------------------------------
+
+
+def shape_problems(data: object) -> list[str]:
+    """Check one roadmap.yml in isolation, as far as the later checks rely on it."""
+    if not isinstance(data, dict) or set(data) != PHASE_KEYS:
+        return [f"top-level keys must be exactly {', '.join(sorted(PHASE_KEYS))}"]
+    status, focus, tasks = data["status"], data["focus"], data["tasks"]
+    if not isinstance(status, dict) or set(status) != STATUS_KEYS:
+        return [f"status keys must be exactly {', '.join(sorted(STATUS_KEYS))}"]
+    if not isinstance(focus, dict) or set(focus) != {"current_task", "notes"}:
+        return ["focus keys must be exactly current_task, notes"]
+    if not isinstance(tasks, list) or not tasks:
+        return ["tasks must be a non-empty list"]
+    if not isinstance(data["depends_on_phases"], list):
+        return ["depends_on_phases must be a list"]
+
+    found = []
+    for key in ("active", "blocked"):
+        if not isinstance(status[key], bool):
+            found.append(f"status.{key} must be true or false")
+    for index, task in enumerate(tasks):
+        if not isinstance(task, dict) or set(task) - {"notes"} != TASK_KEYS:
+            found.append(f"task {index + 1} must have the keys {', '.join(sorted(TASK_KEYS))}")
+            continue
+        label = task["id"]
+        if not isinstance(label, str) or not re.fullmatch(r"task-\d+-\d+", label):
+            found.append(f"task id {label!r} must look like task-1-2")
+        if task["status"] not in TASK_STATUSES:
+            found.append(f"{label}: status must be one of {', '.join(sorted(TASK_STATUSES))}")
+        if task["effort"] not in EFFORTS:
+            found.append(f"{label}: effort must be one of {', '.join(sorted(EFFORTS))}")
+        for key in ("depends_on", "key_files"):
+            if not isinstance(task[key], list):
+                found.append(f"{label}: {key} must be a list")
+    return found
+
+
+def cycle(graph: dict[str, list[str]]) -> list[str]:
+    """Return the nodes that can never become ready because they wait on one another."""
+    waiting = {node: set(needs) & set(graph) for node, needs in graph.items()}
+    while ready := [node for node, needs in waiting.items() if not needs]:
+        for node in ready:
+            del waiting[node]
+        for needs in waiting.values():
+            needs.difference_update(ready)
+    return sorted(waiting)
+
+
+def phase_problems(phase: Phase) -> list[str]:
+    """Check the state rules inside one well-formed phase."""
+    ids = [task["id"] for task in phase.tasks]
+    active = [task["id"] for task in phase.tasks if task["status"] == "active"]
+    found = []
+    if len(set(ids)) != len(ids):
+        found.append("task ids are not unique")
+    for task in phase.tasks:
+        for dependency in task["depends_on"]:
+            if dependency not in ids:
+                found.append(f"{task['id']} depends on unknown task {dependency}")
+        if task["status"] == "active" and phase.unmet(task):
+            found.append(f"{task['id']} is active but waits on {', '.join(phase.unmet(task))}")
+    if stuck := cycle({task["id"]: task["depends_on"] for task in phase.tasks}):
+        found.append(f"task dependencies form a cycle: {', '.join(stuck)}")
+    if phase.state == "active" and active != [phase.focus["current_task"]]:
+        found.append("an active phase has exactly one active task, equal to focus.current_task")
+    if not phase.active and active:
+        found.append("only the active phase may have an active task")
+    if phase.active and phase.completed:
+        found.append("all tasks are completed, so status.active must be false")
+    if bool(phase.status["completed_at"]) != phase.completed:
+        found.append("status.completed_at must be set exactly when all tasks are completed")
+    if not (phase.folder / "ROADMAP.md").exists():
+        found.append("ROADMAP.md is missing")
+    return found
+
+
+def series_problems(phases: list[Phase]) -> list[str]:
+    """Check the rules between phases."""
+    completed = {phase.name: phase.completed for phase in phases}
+    active = [phase.name for phase in phases if phase.active]
+    found = []
+    if len(active) > 1:
+        found.append(f"only one phase may be active, not {', '.join(active)}")
+    for phase in phases:
+        for dependency in phase.data["depends_on_phases"]:
+            if dependency not in completed:
+                found.append(f"{phase.name}: depends on unknown phase {dependency}")
+            elif phase.active and not completed[dependency]:
+                found.append(f"{phase.name}: active but {dependency} is not completed")
+    if stuck := cycle({phase.name: phase.data["depends_on_phases"] for phase in phases}):
+        found.append(f"phase dependencies form a cycle: {', '.join(stuck)}")
+    return found
+
+
+def check(phases: list[Phase]) -> None:
+    """Raise RoadmapError listing everything wrong with the series."""
+    found = [f"{phase.name}: {problem}" for phase in phases for problem in phase_problems(phase)]
+    if found := found + series_problems(phases):
+        raise RoadmapError("\n".join(found))
+
+
+def load() -> list[Phase]:
+    """Read and check every phase, in order."""
+    phases, found = [], []
+    for file in sorted(WORKSPACE.glob("phase-*/roadmap.yml")):
+        name = file.parent.name
+        if not re.fullmatch(rf"phase-\d+-{SLUG}", name):
+            found.append(f"{name}: folder must be named phase-<number>-<name>")
+            continue
+        try:
+            data = yaml.safe_load(file.read_text(encoding="utf-8"))
+        except yaml.YAMLError as error:
+            found.append(f"{name}: roadmap.yml is not valid YAML: {error}")
+            continue
+        if problems := shape_problems(data):
+            found += [f"{name}: {problem}" for problem in problems]
+        else:
+            phases.append(Phase(file.parent, data))
+    if found:
+        raise RoadmapError("\n".join(found))
+    phases.sort(key=lambda phase: (phase.number, phase.name))
+    check(phases)
+    return phases
+
+
+def save(phases: list[Phase], changed: Phase) -> None:
+    """Write `changed` if the whole series is still consistent with it."""
+    check(phases)
+    file = changed.folder / "roadmap.yml"
+    draft = file.with_suffix(".yml.new")
+    draft.write_text(
+        yaml.safe_dump(changed.data, sort_keys=False, allow_unicode=True, width=100),
+        encoding="utf-8",
+    )
+    draft.replace(file)
+
+
+# --- Commands -------------------------------------------------------------------------------
+
+
+def today() -> str:
+    return datetime.date.today().isoformat()
+
+
+def the_active(phases: list[Phase]) -> Phase:
+    for phase in phases:
+        if phase.active:
+            return phase
+    raise RoadmapError("no phase is active; start one with `agent-roadmap start <phase>`")
+
+
+def startable(phases: list[Phase]) -> list[str]:
+    completed = {phase.name for phase in phases if phase.completed}
+    return [
+        phase.name
+        for phase in phases
+        if phase.state == "pending" and completed.issuperset(phase.data["depends_on_phases"])
+    ]
+
+
+def show_next(phases: list[Phase]) -> None:
+    if all(phase.completed for phase in phases):
+        print("Every phase is completed. Move what should last into the code or its documents,")
+        print("commit, then run `agent-roadmap complete`.")
+    elif not any(phase.active for phase in phases):
+        print(f"Next: agent-roadmap start <{' | '.join(startable(phases))}>")
+
+
+def focus_line(phase: Phase) -> str:
+    current = phase.focus["current_task"]
+    for task in phase.tasks:
+        if task["id"] == current:
+            return f"{phase.name}: now on {current}, {task['title']}"
+    return f"{phase.name}: blocked"
+
+
+def create(args: argparse.Namespace) -> None:
+    for name in args.phases:
+        if not re.fullmatch(SLUG, name):
+            raise RoadmapError(f"phase name {name!r} must be lower case words joined by hyphens")
+    phases = load()
+    first = max((phase.number for phase in phases), default=0) + 1
+    added: list[Phase] = []
+    for number, name in enumerate(args.phases, start=first):
+        title = name.replace("-", " ").capitalize()
+        task = {
+            "id": f"task-{number}-1",
+            "title": title,
+            "description": "Deliver the goal in ROADMAP.md, then run its 'done when'.",
+            "status": "pending",
+            "effort": "medium",
+            "key_files": [],
+            "depends_on": [],
+        }
+        data = {
+            "phase": number,
+            "name": title,
+            "status": {
+                "active": False,
+                "blocked": False,
+                "started_at": None,
+                "completed_at": None,
+            },
+            "depends_on_phases": [added[-1].name] if added else [],
+            "tasks": [task],
+            "focus": {"current_task": None, "notes": None},
+        }
+        added.append(Phase(WORKSPACE / f"phase-{number}-{name}", data))
+
+    WORKSPACE.mkdir(exist_ok=True)
+    if not (WORKSPACE / "README.md").exists():
+        (WORKSPACE / "README.md").write_text(README.format(goal=args.goal), encoding="utf-8")
+    for phase in added:
+        phase.folder.mkdir()
+        guide = PHASE_GUIDE.format(title=phase.data["name"])
+        (phase.folder / "ROADMAP.md").write_text(guide, encoding="utf-8")
+        save([*phases, *added[: added.index(phase) + 1]], phase)
+        print(f"created {phase.folder.relative_to(ROOT)}")
+    print("Fill in each ROADMAP.md and the first phase's tasks, then start it.")
+
+
+def start(args: argparse.Namespace) -> None:
+    phases = load()
+    if running := [phase.name for phase in phases if phase.active]:
+        raise RoadmapError(f"{running[0]} is still active")
+    if args.phase not in startable(phases):
+        ready = ", ".join(startable(phases)) or "none"
+        raise RoadmapError(f"cannot start {args.phase}; ready: {ready}")
+    phase = next(phase for phase in phases if phase.name == args.phase)
+    phase.status.update(active=True, started_at=today())
+    phase.activate(next_ready(phase))
+    save(phases, phase)
+    print(focus_line(phase))
+    print(f"Branch: roadmap/{phase.name}")
+
+
+def next_ready(phase: Phase) -> dict | None:
+    ready = (task for task in phase.tasks if task["status"] == "pending" and not phase.unmet(task))
+    return next(ready, None)
+
+
+def status(_: argparse.Namespace) -> None:
+    phases = load()
+    if not phases:
+        print("No roadmap.")
+        return
+    for phase in phases:
+        done = sum(task["status"] == "completed" for task in phase.tasks)
+        waits = ", ".join(phase.data["depends_on_phases"]) or "-"
+        print(f"{phase.state:<10} {phase.name}  {done}/{len(phase.tasks)}  after: {waits}")
+    for phase in phases:
+        if phase.active:
+            print(f"\n{phase.name} (branch roadmap/{phase.name})")
+            for task in phase.tasks:
+                reason = task.get("notes") if task["status"] == "blocked" else None
+                note = f"  [{reason}]" if reason else ""
+                waits = f"  after: {', '.join(phase.unmet(task))}" if phase.unmet(task) else ""
+                print(f"  {task['status']:<10} {task['id']}  {task['title']}{waits}{note}")
+            if phase.focus["notes"]:
+                print(f"\nHandoff: {phase.focus['notes'].strip()}")
+    show_next(phases)
+
+
+def validate(_: argparse.Namespace) -> None:
+    print(f"{len(load())} phases are consistent")
+
+
+def complete_task(_: argparse.Namespace) -> None:
+    phases = load()
+    phase = the_active(phases)
+    current = phase.focus["current_task"]
+    if current is None:
+        raise RoadmapError(f"{phase.name} has no current task; use set-focus or unblock-task")
+    finished = next(task for task in phase.tasks if task["id"] == current)
+    finished["status"] = "completed"
+    phase.activate(next_ready(phase))
+    if phase.completed:
+        phase.status.update(active=False, completed_at=today())
+    save(phases, phase)
+    print(f"{current} completed")
+    if phase.completed:
+        print(f"{phase.name} completed; open its PR from roadmap/{phase.name}")
+        show_next(phases)
+    else:
+        print(focus_line(phase))
+
+
+def block_task(args: argparse.Namespace) -> None:
+    phases = load()
+    phase = the_active(phases)
+    current = phase.focus["current_task"]
+    if current is None:
+        raise RoadmapError(f"{phase.name} has no current task to block")
+    phase.activate(None)
+    task = next(task for task in phase.tasks if task["id"] == current)
+    task.update(status="blocked", notes=args.reason)
+    save(phases, phase)
+    print(f"{current} blocked: {args.reason}")
+    if ready := next_ready(phase):
+        print(f"Ready instead: agent-roadmap update set-focus {ready['id']}")
+
+
+def unblock_task(_: argparse.Namespace) -> None:
+    phases = load()
+    phase = the_active(phases)
+    blocked = [task for task in phase.tasks if task["status"] == "blocked"]
+    task = next((task for task in blocked if not phase.unmet(task)), None)
+    if task is None:
+        raise RoadmapError(f"{phase.name} has no blocked task whose dependencies are met")
+    phase.activate(task)
+    save(phases, phase)
+    print(focus_line(phase))
+
+
+def set_focus(args: argparse.Namespace) -> None:
+    phases = load()
+    phase = the_active(phases)
+    task = next((task for task in phase.tasks if task["id"] == args.task), None)
+    if task is None or task["status"] == "completed":
+        raise RoadmapError(f"{phase.name} has no open task {args.task}")
+    if phase.unmet(task):
+        raise RoadmapError(f"{args.task} waits on {', '.join(phase.unmet(task))}")
+    phase.activate(task)
+    save(phases, phase)
+    print(focus_line(phase))
+
+
+def handoff(args: argparse.Namespace) -> None:
+    phases = load()
+    phase = the_active(phases)
+    phase.focus["notes"] = args.note
+    save(phases, phase)
+    print(f"{phase.name}: handoff recorded in roadmap.yml")
+
+
+def complete(_: argparse.Namespace) -> None:
+    phases = load()
+    if not phases:
+        raise RoadmapError("there is no roadmap")
+    if unfinished := [phase.name for phase in phases if not phase.completed]:
+        raise RoadmapError(f"not completed: {', '.join(unfinished)}")
+    listing = ["git", "status", "--porcelain", "--ignored", "--", str(WORKSPACE)]
+    if subprocess.run(listing, cwd=ROOT, capture_output=True, text=True, check=True).stdout:
+        raise RoadmapError("commit agent_roadmaps/ first, so that git history keeps it")
+    shutil.rmtree(WORKSPACE)
+    print("agent_roadmaps/ removed; commit the removal")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="agent-roadmap", description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(required=True, metavar="command")
+
+    def command(name: str, run, text: str, parent=commands) -> argparse.ArgumentParser:
+        sub = parent.add_parser(name, help=text, description=text)
+        sub.set_defaults(run=run)
+        return sub
+
+    command("status", status, "show phases, the current task and the last handoff")
+    command("validate", validate, "check every phase; exit 1 if anything is inconsistent")
+    sub = command("create", create, "add phases, each depending on the one before it")
+    sub.add_argument("goal", help="what the whole roadmap is for, in one sentence")
+    sub.add_argument("phases", nargs="+", metavar="phase-name")
+    sub = command("start", start, "activate a phase whose dependencies are completed")
+    sub.add_argument("phase")
+    update = commands.add_parser("update", help="move the current phase forward")
+    actions = update.add_subparsers(required=True, metavar="action")
+    command("complete-task", complete_task, "finish the current task and focus the next", actions)
+    sub = command("block-task", block_task, "mark the current task blocked", actions)
+    sub.add_argument("reason")
+    command("unblock-task", unblock_task, "resume the first blocked task that is ready", actions)
+    sub = command("set-focus", set_focus, "switch to another ready task", actions)
+    sub.add_argument("task")
+    command("handoff", handoff, "replace the note for the next session").add_argument("note")
+    command("complete", complete, "remove agent_roadmaps/ once every phase is completed")
+
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except RoadmapError as error:
+        sys.exit(f"error: {error}")
+
+
+if __name__ == "__main__":
+    main()

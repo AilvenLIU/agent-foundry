@@ -1,193 +1,80 @@
 ---
 name: service-cicd
-description: Design, implement, review, or troubleshoot GitHub Actions CI/CD and hosted or self-hosted runners for service validation, immutable artefact builds, auto-deployment, auto-release, provenance, protected environments, concurrency, rollback, and release evidence. Use for workflow YAML, CI matrices, deployment or publishing jobs, release channels, GitHub environments, Actions secrets, artefact promotion, or release automation for Python, C++/CUDA, and hybrid Python/C++ projects.
+description: GitHub Actions CI, automatic deployment and release for this owner's services. Use when writing, reviewing or debugging workflows, self-hosted runners, artefact hand-off between jobs, GPU or wheel builds in CI, release tags, or the CI side of a deployment. For the host side, use deploy-service.
 ---
 
 # Service CI/CD
 
-Use GitHub Actions to validate source, build one immutable artefact on the
-triggering self-hosted server where that is the project contract, and promote
-that exact artefact through protected release and deployment boundaries. Keep
-the primary bytes in the server-local artefact store, not GitHub Actions
-artefact storage. GitHub byte uploads are default-deny: use them only when a
-documented cross-host need cannot use the local store or fixed transfer and the
-current user explicitly requests that specific upload. This skill owns
-automation; read the separate `$deploy-service` skill for host paths,
-activation helpers, runtime services, ingress, and rollback storage.
+These are settled decisions. A project departs from one only through its own written, reviewed
+policy; a workflow input, an existing workflow or a host convention is not an exception.
 
-## Establish the release contract
-
-1. Read `.agents/constraints/common/github-actions-cicd.md`. For auto-deployment or
-   host rollback, also read `.agents/constraints/common/service-deployment.md`;
-   skill guidance does not replace either mandatory constraint.
-2. Read the repository entrypoints, `.agents/project.yml`, build and test commands,
-   existing workflows, package metadata, host interface, and release policy.
-3. Record the events and approvals for each channel: pull request, merge,
-   version tag, manual dispatch, scheduled build, deployment, and rollback.
-4. Identify trust boundaries: untrusted source, `GITHUB_TOKEN`, environment
-   secrets, package or registry identity, SSH or cloud identity, host helper,
-   and public release surface.
-5. Read [project-profiles.md](references/project-profiles.md) and preserve the
-   profile's build authority. Do not invent a parallel build graph in Actions.
-6. Read [github-actions.md](references/github-actions.md) before writing or
-   reviewing workflow YAML.
-7. When any job uses a persistent self-hosted runner, read
-   [self-hosted-runners.md](references/self-hosted-runners.md). Treat
-   self-hosted CI compute and restricted SSH deployment as separate,
-   complementary trust boundaries.
-8. For packages, images, GitHub Releases, provenance, or cross-platform
-   promotion, read [release-promotion.md](references/release-promotion.md).
-9. For any artefact retention or GitHub-upload decision, read
-   [artifact-storage.md](references/artifact-storage.md).
-10. For an auto-deployment job, also read
-   `.agents/skills/deploy-service/SKILL.md` and its applicable host references.
-11. For any deployment claim, read
-    [deployment-evidence.md](references/deployment-evidence.md).
-
-Stop for operator direction before changing release-channel semantics,
-production approvals, credentials, public package ownership, destructive
-retention, or which refs may deploy.
-
-## Resolve automatic promotion authority
-
-Before creating a release or deployment workflow, find any durable,
-project-specific release policy. If none exists, automatic publication and
-production deployment run only on an update to the default branch; on GitHub this is a
-`push` restricted to it, using the exact event `github.sha`. The workflow
-builds or promotes only the immutable artefact for that SHA. Do not give a pull
-request, tag, scheduled run, manual dispatch, or feature branch default automatic
-release/deployment authority. For a dedicated server, the
-default deploy job targets a canonical root beneath `/data/`, `~/data/`, or
-another operator-approved dedicated data volume. It MUST NOT target `/var/`,
-`/srv/`, `/opt/`, `/usr/`, `/usr/local/`, or another system-owned hierarchy
-unless the durable project-specific deployment policy explicitly permits it.
-GitHub Actions is the recommended automatic-deployment orchestrator. Its
-protected deploy job uses a repository- and environment-scoped credential for
-the canonical unprivileged host account named `deploy`, which owns the approved
-service root. A local database uses a separate deploy-managed root such as
-`/data/database/<service-or-engine>` or
-`~/data/database/<service-or-engine>`; engine-owned children follow the host
-contract in `$deploy-service`.
-
-## Preserve these invariants
-
-- Pull-request CI runs without production secrets or write permissions and
-  cannot execute untrusted code in a privileged `pull_request_target` context.
-- Every third-party action is pinned to a reviewed full commit SHA. Mutable tags
-  and branches may appear only as explanatory comments, never as the pin.
-- Workflow and job permissions are explicit and least-privilege. Production
-  credentials are scoped to protected GitHub environments.
-- A persistent self-hosted runner uses a dedicated unprivileged identity and
-  holds no deployment key or production activation authority. When CI compute
-  and the deployment target share a host, their principals, credentials,
-  privileged groups, helpers, and writable paths do not overlap.
-- The protected deploy job authenticates as `deploy` by default and invokes one
-  fixed host interface. It does not share credentials between repositories or
-  environments, and it does not use the self-hosted runner identity.
-- The deployable artefact is built and tested once on the triggering server.
-  Publishing and deployment promote the same verified bytes; neither job
-  rebuilds from source or depends on a GitHub Actions artefact upload.
-- Do not add `actions/upload-artifact`, `actions/download-artifact`, or an
-  Actions artefact API/CLI call by default. The only exception has documented
-  technical necessity and a current user who explicitly requests that specific
-  GitHub byte upload; it is non-secret, expires within one day, and is never
-  the release or rollback authority.
-- Do not attach a GitHub Release asset by default. It is a public publication
-  surface, not CI transport, retention, or rollback, and requires a current
-  user who explicitly requests that publication or a durable reviewed policy
-  records prior explicit user authorisation for that exact public surface.
-- The primary artefact record lives in a fixed server-local store with an
-  immutable manifest and a bounded rolling policy: by default three verified
-  default-branch records, plus live, rollback,
-  pinned, held, or activating records.
-- A validated release id joins source SHA, artefact digest, workflow run,
-  target compatibility, approvals, host metadata, and rollback evidence.
-- An operational deployment id is not a semantic Git tag. Keep timestamped
-  channel identifiers in the host and artefact evidence plane; derive
-  `v<major>.<minor>.<patch>` only from the manifest of the promoted commit.
-- Where promotion includes a deployment gate, publish the semantic tag only
-  after that deployment succeeds for the exact promoted SHA, isolate the publisher
-  in the only `contents: write` job.
-- Deployments are serialized per environment. An older or cancelled run cannot
-  activate after a newer release or prune its rollback target. Re-read the
-  protected-channel tip at the activation boundary because serialization does
-  not make a manually rerun old event current.
-- CI transfers only to a release-specific temporary path and invokes one fixed,
-  narrowly authorized host interface. Never upload and run a fresh root script.
-- Auto-release occurs only after the required CI, policy, provenance, and
-  channel gates pass. Published assets and deployed assets share verified
-  digests.
-- A failed deployment or release gate remains failed. Preserve the last
-  known-good release and actionable evidence instead of weakening the gate.
-- Rollback selects a retained verified release through a protected workflow; it
-  does not rebuild or repair a production checkout.
-
-## Model the pipeline explicitly
-
-Use distinct jobs or reusable workflows when permissions differ:
+## Pipeline
 
 ```text
-source -> validate -> build -> attest -> approve -> publish/deploy -> verify
-                    |                  |                    |
-                    +-- immutable -----+--------------------+
-                                                        failure
-                                                           |
-                                                protected rollback
+validate -> build once -> store locally -> deploy (protected) -> verify -> tag
+                                               `-> failure: keep or restore the last good release
 ```
 
-Recommended ownership:
+- CI runs the project's own build and test commands. It does not define a second build graph.
+- The artefact is built once, and publishing and deployment promote those exact bytes by digest.
+  No job rebuilds, or resolves a branch, a tag or `latest`, later in the pipeline.
+- Automatic publication and production deployment happen only on a `push` to the default branch,
+  for the exact `github.sha`. Pull requests, tags, schedules, manual dispatch and other branches
+  never deploy automatically. A manual deployment or rollback is an operator action that still
+  promotes a verified artefact from the default branch.
+- Deployments are serialised per environment with `cancel-in-progress: false`. Read the branch tip
+  again immediately before activation, because serialising does not stop a rerun of an old commit.
+- Rollback is a separate protected workflow that selects a retained release and uses the same host
+  helper and health checks. It never rebuilds.
+- A failed gate stays failed. Keep the evidence and the last good release; do not weaken the gate.
 
-- `validate`: formatting, lint, static analysis, unit/integration tests; no
-  production secrets.
-- `build`: profile-authoritative build and packaging; commits one immutable
-  server-local artefact record with its digest, compatibility metadata, and
-  test evidence.
-- `attest`: provenance or GitHub artefact attestation metadata with minimal
-  write scope; attestation never authorises byte storage.
-- `publish`: signs or publishes the already-built package, image, or release
-  asset after channel checks.
-- `deploy`: protected environment, environment concurrency, scoped identity,
-  transfer, fixed host command, and release-specific health verification.
-- `rollback`: protected operator-selected retained release, same host interface,
-  same health gates.
+## Artefact storage
 
-Keep deployment and publication independently selectable when a project needs
-one without the other, while preserving artefact identity across both.
+GitHub Actions artefact storage is off by default for every purpose: build output, tests,
+diagnostics, deployment and rollback. Artefacts go to a fixed store on the build server; read
+[artifact-store.md](references/artifact-store.md) before moving bytes between jobs or hosts.
 
-## Validate adversarially
+- `actions/upload-artifact`, `actions/download-artifact` and the equivalent API or CLI need both a
+  technical reason why the store or a direct transfer cannot work and the user's explicit request
+  for that upload. Such an upload holds nothing secret, sets `retention-days: 1`, states its reason
+  in a comment and is never the source of a release or rollback.
+- GitHub Release assets, GitHub Packages and GHCR are publication, not transport: only when the
+  user asks for that surface.
 
-Challenge at least these cases:
+## Trust boundaries
 
-- a forked pull request edits workflow code and attempts to read secrets
-- a self-hosted runner receives untrusted code, retains state between jobs, or
-  can reach a co-located production identity, credential, helper, or path
-- an action pin is replaced by a tag or an unexpected workflow gains write scope
-- manual input contains shell syntax, traversal, a pull ref, hostile slug, or an
-  unreviewed protected channel
-- tag, branch, and artefact source SHA do not agree
-- build and release jobs produce different bytes or compatibility metadata
-- a workflow adds GitHub artefact transport because jobs run on different hosts
-  even though a local record or fixed transfer exists
-- two deploys overlap, finish out of order, or one is cancelled mid-activation
-- transfer is truncated, substituted, or sent to the wrong environment
-- activation succeeds but release identity, a worker, ingress, FFI, or package
-  verification fails
-- attestations, signatures, retained artefacts, or rollback targets are absent
-- rolling cleanup races with a build, activation, or rollback and removes an
-  unprotected record
-- auto-release partially publishes and a retry would duplicate or mutate it
+- Pull-request jobs get no secrets and no write permissions. Never run untrusted checkout contents
+  under `pull_request_target`.
+- `permissions` are explicit and minimal; only the job that needs a write scope has it.
+- Pin every third-party action to a full commit SHA, with the release in a comment. Take the SHA
+  from the action's repository when you write the workflow.
+- Treat event fields and dispatch inputs as hostile: validate them, pass them through `env`, and
+  never interpolate them into a shell or SSH command.
+- Production secrets live in protected GitHub environments, one credential per repository and
+  environment. Prefer short-lived identity federation to stored keys.
+- The deploy job runs on a GitHub-hosted runner, connects over SSH as the unprivileged `deploy`
+  account with the host key pinned, and calls one fixed host command with validated scalar
+  arguments. It does not upload and run scripts.
+- A self-hosted runner is compute only. Its account differs from `deploy` and holds no deployment
+  key, sudo rule or production path. See [self-hosted-runners.md](references/self-hosted-runners.md).
 
-Use [validation.md](references/validation.md) for the final static, behavioural,
-and failure-injection review. Report checks that could not run and the remaining
-risk rather than claiming unverified coverage.
+## Tags and releases
 
-## Handoff
+- When a project tags releases, a separate job with the only `contents: write` creates
+  `v<major>.<minor>.<patch>` after that SHA has deployed successfully. The version comes from the
+  manifest at that commit. Tags are created once and never moved or deleted; a correction takes the
+  next version, and a rerun on a tagged commit succeeds without changing anything.
+- A deployment id such as `main-<timestamp>-<sha>` belongs in the artefact and host records, not in
+  Git tags.
+- A retry may finish missing publication surfaces, but fails if a published version already exists
+  with different bytes.
 
-Deliver the workflow files, reusable workflow contracts, release metadata,
-tests, policy configuration, and operator documentation actually required.
-Report the event/channel model, build matrix, permission and secret boundaries,
-server-local artefact store and rolling counts, artefact/provenance identity,
-the `deploy` credential and host ownership boundary, any local database root
-contract, deployment interface, release and rollback flow, concurrency policy,
-validation evidence, and any explicit GitHub-upload exception with its
-necessity, user request, one-day expiry, and non-rollback status.
+## Evidence
+
+A green deploy job proves only that the workflow ran. Have the host command return its configured
+target label, the release id, the source SHA and the activation time, and fail the job when they do
+not match the run. An old unit timestamp or a missing release record after a green run means the
+secret points at another host: stop and compare, do not rerun.
+
+For CUDA runners, build caches and wheels, read [gpu-and-wheels.md](references/gpu-and-wheels.md).
+Check workflows with `actionlint`.

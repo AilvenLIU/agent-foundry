@@ -1,35 +1,15 @@
-# Python cache files
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-
-# Virtual environments
 .venv/
-venv/
-ENV/
-env/
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Temporary files
-*.tmp
-*.bak
-*.log
-
-# Claude Code session state (temporary, not committed)
-.claude/session_state.json
-.agents/session_state.json
-.agents/capabilities.yml.bak
+.pytest_cache/
+.ruff_cache/
 
 # Personal Claude Code settings
 .claude/settings.local.json
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

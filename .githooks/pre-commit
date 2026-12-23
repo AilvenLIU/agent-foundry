@@ -1,0 +1,26 @@
+#!/bin/sh
+# Refuse commits on the default branch and staged secrets. `git commit --no-verify` is the
+# user's way past a false positive.
+branch=$(git symbolic-ref --quiet --short HEAD)
+if git rev-parse --quiet --verify HEAD >/dev/null; then
+  case $branch in
+  main | master)
+    echo "commit rejected: work on a feature branch, not on $branch" >&2
+    exit 1
+    ;;
+  esac
+fi
+
+files=$(git diff --cached --name-only --diff-filter=ACMR |
+  grep -E '(^|/)(\.env(\..*)?|credentials(\..*)?|id_(rsa|ed25519|ecdsa))$|\.(pem|key|p12|pfx)$' |
+  grep -vE '\.(example|sample|template)$')
+if [ -n "$files" ]; then
+  printf 'commit rejected: these look like secrets:\n%s\n' "$files" >&2
+  exit 1
+fi
+
+tokens='-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|sk-(ant|proj)-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}'
+if git diff --cached --unified=0 --diff-filter=ACMR | grep -E '^\+' | grep -qE -e "$tokens"; then
+  echo "commit rejected: a staged line looks like a private key or access token" >&2
+  exit 1
+fi
