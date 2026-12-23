@@ -1,41 +1,50 @@
 # Agent Foundry
 
-A personal hub of agent skills, constraints and blueprints for Python, C++/CUDA and hybrid
-projects. It works with Claude Code and with Codex, Cursor and other `AGENTS.md` readers.
+Standing instructions, skills and project scaffolds for coding agents working on Python, C++/CUDA
+and hybrid projects. Everything is plain `AGENTS.md` and `.agents/skills/`, so Claude Code, Codex,
+Cursor and other readers of those files share one source.
 
-The design goal is small instructions that leave capable coding agents free to build the
-product: proportional testing and verification, no process machinery around the code, and
-roadmap-driven phases for work that spans sessions.
+Current models already know how to build, test, navigate and look things up. The foundry therefore
+holds only what they cannot know: the owner's decisions, the pitfalls that models really hit, and
+three small tools.
 
 ## Create a project
 
 ```bash
-python3 .agents/skills/create-project/scripts/init.py /path/to/project
+python3 .agents/skills/create-project/scripts/init.py /path/to/project --type python
 ```
 
-Choose Python, C++/CUDA or hybrid. The project gets `AGENTS.md` (common rules plus language
-fragments), a short `CLAUDE.md` importing it, `.agents/` (skills, constraints, tooling),
-`.claude/` and `.codex/` wiring, the `commit-msg` hook, a minimal build scaffold, and one
-commit on `main`. Hybrid projects bind Python to C++/CUDA with nanobind only.
+`--type` is `python`, `cpp` or `hybrid` (Python over a native core, bound with nanobind);
+`--no-cuda` makes the native types CPU-only. To update a project generated earlier, follow
+[the create-project skill](.agents/skills/create-project/SKILL.md).
 
-## Skills
+## What a project gets
 
-| Skill | Use |
-|-------|-----|
-| `init` | Session start: profile, capability audit, constraint manifest |
-| `roadmap` | Work spanning several sessions: dependency-ordered phases that each end in something that runs |
-| `pre-commit`, `build`, `dependency`, `python-env-setup` | Everyday workflow wrappers |
-| `navigate`, `context7`, `karpathy-guidelines` | Orientation, current docs, working discipline |
-| `service-cicd`, `deploy-service`, `gpu-ci` | CI/CD, host deployment, GPU CI |
-| `check-constraints` | Diagnose policy drift (optional) |
-| `create-project` | This repository only; also slims older projects |
+- `AGENTS.md`: necessity and proportion, design, failure behaviour, tests, documents, git, security
+  and the definition of done, plus a short part for each language. `CLAUDE.md` only imports it.
+- A scaffold that builds, with the formatter, linter and type checker already configured.
+- `.agents/bin/agent-precommit`, the gate: format, lint, type-check, build and test what changed.
+  `agent-commit` runs it and commits the named files.
+- `.agents/bin/agent-roadmap`: phases and tasks in dependency order, for work that spans sessions.
+- `.githooks/`: rejects commits on `main` or `master`, staged secrets and AI attribution, whichever
+  agent or person commits.
+- The skills below, linked into `.claude/skills/` for Claude Code.
+
+| Skill | Holds |
+|-------|-------|
+| `roadmap` | Planning and handing over work that spans sessions |
+| `service-cicd`, `deploy-service` | Decisions on CI/CD, artefact storage, runners and host deployment |
+| `evidence-governance` | Rules for studies, benchmarks, archives and acceptance reviews |
+| `cuda` | Error, memory, numerics and test pitfalls (projects with CUDA) |
+| `python-bindings` | The nanobind boundary and wheels (hybrid projects) |
+| `python-env` | Repairing pyenv and Poetry (projects with Python) |
+| `create-project` | Generating and updating projects (this repository only) |
 
 ## Tests
 
-```bash
-python3 -m pytest tests .agents/scripts/tests
-```
+`python3 -m pytest` needs pytest, PyYAML, ruff and mypy. The native test is skipped without CMake,
+Ninja, a C++ compiler, clang-format and clang-tidy.
 
 ## Licence
 
-CC BY-NC-SA 4.0. See `LICENSE`. Generated projects do not inherit it.
+CC BY-NC-SA 4.0, see `LICENSE`. Generated projects do not inherit it.

@@ -1,0 +1,12 @@
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["templates"] # not valid Python until generated; the tests check the result
+extend-include = [".agents/bin/agent-precommit", ".agents/bin/agent-roadmap"]
+
+[tool.ruff.lint]
+select = ["ARG", "B", "BLE", "C4", "D100", "D104", "E", "ERA", "F", "I", "N", "PTH", "RET", "SIM", "UP", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".agents/skills/create-project/scripts"]

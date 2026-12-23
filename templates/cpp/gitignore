@@ -1,0 +1,15 @@
+
+# Native build
+/build/
+/cmake-build-*/
+/3rdparty/cpm-cache/
+compile_commands.json
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.profraw
+*.profdata
+*.gcda
+*.gcno

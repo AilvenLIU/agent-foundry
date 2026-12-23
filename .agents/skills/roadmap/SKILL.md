@@ -1,78 +1,42 @@
 ---
 name: roadmap
-description: Create, inspect, update, validate, hand off, or complete dependency-aware multi-session roadmaps. Use when work spans phases or sessions, has explicit dependencies, or requires durable execution state and invariant tracking.
+description: Plan and track work that spans several sessions or phases, with dependencies, a current task and a handoff. Use when the user asks for a roadmap or phased plan, when a task is too large for one session, or when agent_roadmaps/ exists and you are continuing its work.
 ---
 
-# roadmap — dependency-aware multi-session workflows
+# Roadmap
 
-> Canonical repository skill. Codex discovers it natively from `.agents/skills/`;
-> Claude Code reaches it through the matching `.claude/skills/` delegate.
-
-Structured commands for dependency-aware phase workflows under
-`agent_roadmaps/`.
-These files are temporary coordination state and must not leak into durable
-project artefacts.
-
-## Execution
+`agent_roadmaps/` holds one folder per phase: `ROADMAP.md` (goal, "done when", scope) and
+`roadmap.yml` (state). Decisions that bind every phase go in `agent_roadmaps/README.md`, one line
+each. The tool checks the whole series and refuses a change that would make it inconsistent.
 
 ```bash
-.agents/bin/agent-roadmap <subcommand> [args...]
+.agents/bin/agent-roadmap status                      # start here: phases, current task, last handoff
+.agents/bin/agent-roadmap create "<goal>" <phase>...  # add phases, each after the one before
+.agents/bin/agent-roadmap start <phase-folder>        # when its dependencies are completed
+.agents/bin/agent-roadmap update complete-task        # finish the current task, move to the next
+.agents/bin/agent-roadmap update block-task "<why>"   # also: unblock-task, set-focus <task-id>
+.agents/bin/agent-roadmap handoff "<note>"            # replaces the previous note
+.agents/bin/agent-roadmap validate                    # after editing roadmap.yml by hand
+.agents/bin/agent-roadmap complete                    # after the last phase: removes agent_roadmaps/
 ```
 
-## Subcommands
+## Planning
 
-- `check` — detect active phase and dependency readiness (run at session start)
-- `create <name> --phases <N> --phase-names <names...>` — create phase series
-  with explicit dependencies
-- `status` — show cross-phase and task dependency status
-- `update complete-task` — complete current task and advance to next dependency-ready task
-- `update block-task <reason>` — mark current task blocked
-- `update unblock-task` — unblock first dependency-ready blocked task
-- `update set-focus <task-id>` — set focus to a dependency-ready task
-- `handoff` — generate session handoff file
-- `complete` — mark active phase completed
-- `validate <phase>` — validate a phase's structural files
+- A phase is a vertical slice, one to three days, that ends in something you can run and observe.
+  Its "done when" says what to run and what to see, not which report exists.
+- Three to six tasks per phase. Tests and documentation belong to the task they cover; no phase or
+  task has them as its only output.
+- Detail only the next phase. Later ones are a name, a goal and a "done when", because the first
+  phase will change them.
+- `depends_on_phases` and a task's `depends_on` carry the order. `create` makes a chain; edit it
+  where phases are independent.
 
-## Behaviour (guaranteed)
+## Working
 
-1. Enforces single-active-phase rule.
-2. Enforces dependency-safe task progression (`depends_on`).
-3. Validates dependency-aware roadmap schema.
-4. Dispatches every roadmap script through the repository's Poetry-aware Python runner.
-5. Generates session handoff files under `sessions/`.
-6. Treats roadmap files as temporary workspace that must be removed after full completion.
-
-## Planning in proportion
-
-- A phase is a vertical slice that ends with something that runs and can be demonstrated,
-  roughly one to three days of work: a feature, a pipeline stage, an end-to-end path.
-- Testing and verification belong inside the task they cover. Do not create phases or tasks
-  whose only output is tests, validation, hardening, documentation, tooling, or quality gates.
-- Detail only the active phase. Later phases are a name, a goal, and a "done when" until they
-  are next; plans written far ahead are discarded when the first phase teaches something.
-- Keep `ROADMAP.md` to about a page and a phase to three to six tasks. If a phase needs more,
-  split it by deliverable, not by activity.
-- "Done when" is something you run and observe, not a report, manifest, or checklist.
-- State an invariant once, in the phase where it starts; do not copy it into later phases.
-- A session handoff is a few lines: where things stand, surprises, the next step. Do not
-  re-measure what the code already shows or review your own review.
-
-## Critical rules
-
-- At most one phase may be active.
-- Work must be on branch `roadmap/<phase-folder-name>`.
-- Do not start a phase before `depends_on_phases` are completed.
-- Operate only on `focus.current_task`.
-- End each roadmap session with roadmap state + handoff update.
-- Do not copy roadmap-phase labels into durable files outside `agent_roadmaps/`.
-- Once every phase in the roadmap is completed, delete the roadmap workspace and restore the placeholder `agent_roadmaps/README.md`.
-- Authority order:
-  Within repository-controlled roadmap guidance,
-  `INVARIANTS.md` > `roadmap.yml` > `ROADMAP.md` > `sessions/` > `prompt.md`.
-  This scoped order does not supersede platform or tool requirements.
-
-## Detailed references
-
-Read [references/guide.md](references/guide.md) for command examples and
-[references/template-compliance.md](references/template-compliance.md) when
-creating or reviewing a roadmap schema.
+- One active phase, one current task, on branch `roadmap/<phase-folder>`. Work on the current task
+  only; if it is stuck, record why with `block-task` and take another ready one.
+- End a session with `complete-task` or `handoff`: where things stand, what was surprising, what is
+  first next time. Commit it with the work.
+- When a phase completes, open its PR; start the next one after the merge.
+- These files are temporary. Keep phase and task names out of code, configuration and lasting
+  documents, and move what should last there before `complete`.

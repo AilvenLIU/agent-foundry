@@ -1,10 +1,129 @@
-#!/bin/bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""The gate: format, lint, type-check, build and test what differs from HEAD.
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=/dev/null
-source "$SCRIPT_DIR/_agent_common.sh"
-REPO_ROOT="$(agent_repo_root)"
+It runs only the tools the project has configured, on changed files where a tool allows that, and
+formats in place. A change without Python or native code runs nothing. Tests that need a GPU are
+excluded by the project's own markers and labels, not run here.
+"""
 
-run_agent_python "$REPO_ROOT" "$REPO_ROOT/.agents/scripts/policy_gate.py" --op mutate --context '{}'
-run_agent_python "$REPO_ROOT" "$REPO_ROOT/.agents/scripts/pre-commit/validate.py"
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CPP_UNITS = {".cpp", ".cc", ".cxx"}
+CPP_SOURCES = CPP_UNITS | {".hpp", ".hh", ".h", ".cu", ".cuh"}
+VENDORED = {"3rdparty", "third_party", "vendor"}
+MEMORY_PER_JOB = 2 * 1024**3  # what one heavy C++ translation unit can need
+NO_TESTS_COLLECTED = 5  # pytest's exit code
+
+failed: list[str] = []
+
+
+def git(*args: str) -> str:
+    command = ["git", *args]
+    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout
+
+
+def changed_files() -> list[Path]:
+    """Return the paths that differ from HEAD, deleted and untracked ones included."""
+    has_commits = git("rev-list", "--all", "--max-count=1") != ""
+    base = "HEAD" if has_commits else git("hash-object", "-t", "tree", "/dev/null").strip()
+    listing = git("diff", "--name-only", "--no-renames", "-z", base) + git(
+        "ls-files", "--others", "--exclude-standard", "-z"
+    )
+    paths = [Path(name) for name in listing.split("\0")[:-1]]
+    return [path for path in paths if not VENDORED & set(path.parts)]
+
+
+def run(tool: str, *args: str, accept: tuple[int, ...] = (0,)) -> bool:
+    """Run a tool in the repository root and record a failure."""
+    label = " ".join([tool, *(arg for arg in args[:1] if not arg.startswith("-"))])
+    print(f"\n== {label}", flush=True)
+    if shutil.which(tool) is None:
+        print(f"{tool} is not installed")
+    elif subprocess.run([tool, *args], cwd=ROOT).returncode in accept:
+        return True
+    failed.append(label)
+    return False
+
+
+def check_python(files: list[str]) -> None:
+    settings = (ROOT / "pyproject.toml").read_text()
+    if files and "[tool.ruff" in settings:
+        run("ruff", "format", "--force-exclude", *files)
+        run("ruff", "check", "--force-exclude", *files)
+    if "[tool.importlinter" in settings:
+        run("lint-imports")
+    if table := re.search(r"^\[tool\.mypy\]\n(?:(?!\[).*\n?)*", settings, re.M):
+        # The project's own target list also covers the callers of what changed.
+        targets = [] if re.search(r"^(files|packages|modules)\s*=", table[0], re.M) else files
+        run("mypy", *targets)
+    run("pytest", "-q", accept=(0, NO_TESTS_COLLECTED))
+
+
+def prepare_environment() -> None:
+    """Prefer the project's virtualenv to any activated one, and bound every build."""
+    if (ROOT / ".venv" / "bin").is_dir():
+        os.environ["VIRTUAL_ENV"] = str(ROOT / ".venv")
+        os.environ["PATH"] = f"{ROOT / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    jobs = max(1, min(os.cpu_count() or 1, memory // MEMORY_PER_JOB))
+    os.environ.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", str(jobs))
+    with contextlib.suppress(OSError):  # not Linux, or not permitted
+        # If a build exhausts memory, the kernel should kill it and not a service on this host.
+        Path("/proc/self/oom_score_adj").write_text("1000")
+
+
+def check_native(files: list[Path]) -> None:
+    sources = [str(path) for path in files if path.suffix in CPP_SOURCES and (ROOT / path).exists()]
+    if sources and (ROOT / ".clang-format").exists():
+        run("clang-format", "-i", *sources)
+    configured = (t for t in ("build/native", "build") if (ROOT / t / "CMakeCache.txt").exists())
+    tree = next(configured, None)
+    if tree is None:
+        tree = "build"
+        options = ("-G", "Ninja", "-DCMAKE_BUILD_TYPE=RelWithDebInfo")
+        if not run("cmake", "-S", ".", "-B", tree, *options):
+            return
+    if not run("cmake", "--build", tree):
+        return
+    run("ctest", "--test-dir", tree, "--output-on-failure", "-LE", "gpu")
+    database = ROOT / tree / "compile_commands.json"
+    if (ROOT / ".clang-tidy").exists() and database.exists():
+        entries = json.loads(database.read_text())
+        compiled = {Path(entry["directory"], entry["file"]).resolve() for entry in entries}
+        units = [name for name in sources if Path(name).suffix in CPP_UNITS]
+        if units := [name for name in units if (ROOT / name).resolve() in compiled]:
+            run("clang-tidy", "--quiet", "-p", tree, *units)
+
+
+def main() -> None:
+    prepare_environment()
+    changed = changed_files()
+    python = [path for path in changed if path.suffix in {".py", ".pyi"}]
+    native = [
+        path
+        for path in changed
+        if path.suffix in CPP_SOURCES | {".cmake"} or path.name == "CMakeLists.txt"
+    ]
+    if (ROOT / "CMakeLists.txt").exists() and native:
+        check_native(native)
+    settings = ROOT / "pyproject.toml"
+    if settings.exists():
+        # A native change also reaches the Python tests of a package that wraps it.
+        wrapped = native and "[tool.scikit-build" in settings.read_text()
+        if python or wrapped or Path("pyproject.toml") in changed:
+            check_python([str(path) for path in python if (ROOT / path).exists()])
+    if failed:
+        sys.exit(f"\ngate FAILED: {', '.join(failed)}")
+    print("\ngate passed" if python or native else "gate: no code changed")
+
+
+if __name__ == "__main__":
+    main()

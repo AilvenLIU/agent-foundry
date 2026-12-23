@@ -1,36 +1,32 @@
 # Agent Foundry
 
-Personal, vendor-neutral hub of agent skills, constraints and project blueprints for Python,
-C++/CUDA and hybrid projects. `/create-project` generates a project whose `AGENTS.md` carries
-the standing rules for Claude Code, Codex, Cursor and other `AGENTS.md` readers.
+Vendor-neutral instructions, skills and scaffolds for coding agents; see `README.md` for what they
+are and how to generate a project. Everything here is copied into other projects, so judge a change
+by what it does there.
 
 ## Layout
 
-- `templates/common/` - `AGENTS.md` and `CLAUDE.md` shared by every project.
-- `templates/<python|cpp|hybrid>/` - `AGENTS.md` fragment, `.gitignore`, `project.yml`. The
-  generator appends fragments to the common file (hybrid = cpp + python + hybrid).
-- `.agents/skills/` - skills; `.claude/skills/` holds thin delegates. `create-project` stays here.
-- `.agents/constraints/` - detailed rules, selected per project profile by `init`.
-- `.agents/scripts/`, `.agents/bin/`, `.agents/hooks/` - the tooling behind the skills.
-- `.githooks/commit-msg` - rejects `Co-Authored-By` and AI-attribution lines. Enable it with
-  `git config core.hooksPath .githooks`.
+- `templates/<common|python|cpp|cuda|hybrid>/`: `AGENTS.md` and `gitignore` fragments that the
+  generator joins, and `files/`, the scaffold. `@PROJECT@`, `@PACKAGE@` and `@LANGUAGES@` are filled
+  in, and the suffix `.in`, which hides a file from tools here, is dropped.
+- `.agents/skills/<name>/SKILL.md`: the skills. `.claude/skills/<name>` is a symlink to each.
+- `.agents/bin/`: the gate, the commit wrapper and the roadmap tool, each self-contained.
+- `.githooks/`: enable with `git config core.hooksPath .githooks`.
 
-## Editing this repo
+## Editing the instructions
 
-The purpose is to make coding agents build focused software, not to police them.
+- Write down only the owner's decisions and pitfalls that models actually hit. If a capable model
+  would do it anyway, or its harness does it, leave it out; look again when models improve.
+- Each rule is one sentence in one place: `templates/common/AGENTS.md` if it always applies, a
+  language fragment if it depends on the language, a skill if it is needed only sometimes.
+- Prefer a mechanism to prose: tool configuration, a git hook, a CMake target boundary. Do not add
+  scripts that check wording, session gates, coverage targets or report formats.
+- Effort goes to the feature. Process, tests and documents are sized by risk. The roadmap (phases,
+  dependencies, a short handoff) stays, because it carries intent between sessions.
+- Commits never carry `Co-Authored-By` or any AI attribution. The binding library is nanobind; a
+  fork keeps its upstream's.
+- User-facing text is British English.
+- Work on a feature branch and open a PR to `master`.
 
-- Governing principle: proportionality. Process, tests, validation and documentation are sized by
-  the real complexity and risk of the work, so effort goes to the feature. The roadmap (phases,
-  dependencies, a short handoff) is kept because it carries intent across sessions; its ceremony
-  is not.
-- Instructions state the user's decisions and the pitfalls models actually hit. Do not teach
-  general engineering, and do not repeat a rule in two places.
-- Do not add checklists, mandatory review rounds, coverage targets, report formats or enforcement
-  scripts for prose. If a rule matters, one sentence is enough.
-- Skills are for knowledge needed only sometimes: a `SKILL.md` with a precise description plus a
-  few reference files.
-- Commits never carry `Co-Authored-By` or any AI attribution. Python binding library is nanobind
-  only; a fork keeps its upstream's.
-- Workflow: feature branch, PR to `master`.
-
-Run the tests with `python3 -m pytest tests .agents/scripts/tests` (needs pytest and PyYAML).
+Run `python3 -m pytest` and `ruff check .` after a change to the tools, the templates or the
+generator.
