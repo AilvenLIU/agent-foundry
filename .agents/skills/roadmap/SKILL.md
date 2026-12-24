@@ -24,8 +24,8 @@ each. The tool checks the whole series and refuses a change that would make it i
 
 - A phase is a vertical slice, one to three days, that ends in something you can run and observe.
   Its "done when" says what to run and what to see, not which report exists.
-- Three to six tasks per phase. Tests and documentation belong to the task they cover; no phase or
-  task has them as its only output.
+- At most six tasks per phase, each needed for its "done when". Tests and documentation belong to
+  the task they cover; no phase or task has them as its only output.
 - Detail only the next phase. Later ones are a name, a goal and a "done when", because the first
   phase will change them.
 - `depends_on_phases` and a task's `depends_on` carry the order. `create` makes a chain; edit it
@@ -35,6 +35,8 @@ each. The tool checks the whole series and refuses a change that would make it i
 
 - One active phase, one current task, on branch `roadmap/<phase-folder>`. Work on the current task
   only; if it is stuck, record why with `block-task` and take another ready one.
+- Before each task, check it against the phase's `ROADMAP.md` and the decisions in
+  `agent_roadmaps/README.md`. Change or drop a task that the goal no longer needs.
 - End a session with `complete-task` or `handoff`: where things stand, what was surprising, what is
   first next time. Commit it with the work.
 - When a phase completes, open its PR; start the next one after the merge.
