@@ -2,7 +2,7 @@
 
 Vendor-neutral instructions, skills and scaffolds for coding agents; see `README.md` for what they
 are and how to generate a project. Everything here is copied into other projects, so judge a change
-by what it does there.
+by what it does there. The rules in `templates/common/AGENTS.md` apply here too: read them first.
 
 ## Layout
 
@@ -21,8 +21,8 @@ by what it does there.
   language fragment if it depends on the language, a skill if it is needed only sometimes.
 - Prefer a mechanism to prose: tool configuration, a git hook, a CMake target boundary. Do not add
   scripts that check wording, session gates, coverage targets or report formats.
-- Effort goes to the feature. Process, tests and documents are sized by risk. The roadmap (phases,
-  dependencies, a short handoff) stays, because it carries intent between sessions.
+- The roadmap (phases, dependencies, a short handoff) stays, because it carries intent between
+  sessions.
 - Commits never carry `Co-Authored-By` or any AI attribution. The binding library is nanobind; a
   fork keeps its upstream's.
 - User-facing text is British English.

@@ -6,6 +6,17 @@ description matches the task.
 
 ## Necessity and proportion
 
+This section governs every kind of task: code, infrastructure, research and writing. The other
+rules and the skills say how to do what a task needs, not what to add to it.
+
+- Make the smallest coherent change that fully solves the request. No speculative abstraction,
+  configuration, extension points or experiments. Mention unrelated problems instead of fixing
+  them.
+- Over-engineering, over-implementation and excessive defensive programming are defects, whatever
+  the justification. Each abstraction, safeguard, fallback and supporting tool answers a stated
+  requirement or a failure that can really occur here, and goes no further than that needs.
+  "Robust", "future-proof" and "best practice" are not reasons, and a reviewer's suggestion has to
+  pass the same test.
 - Everything in the tree has a consumer you can name: each file, function, parameter,
   configuration key, test, comment and paragraph. When unsure, leave it out.
 - When a change removes the last consumer of something, delete it in the same change. No
@@ -13,11 +24,13 @@ description matches the task.
 - What you keep is held to a high standard; the process around it is sized by risk. Most of the
   effort, and most of the diff, goes to the feature: its design, its implementation, its edge
   cases. If the tests, scripts and docs you added outweigh it, cut them.
-- Make the smallest coherent change that fully solves the request. No speculative abstraction,
-  configuration or extension points. Mention unrelated problems instead of fixing them.
 
 ## How to work
 
+- Keep to the goal. Before each new part of the work, and whenever the context was summarised,
+  reread the request, the rules and skills that apply and any roadmap, from the source and not from
+  memory. Undo what has drifted from them; question a requirement that no longer fits instead of
+  building around it.
 - Read the neighbouring code first and follow its conventions.
 - Decide and proceed. Ask only when blocked on a choice that is the user's: product behaviour,
   destructive or irreversible actions, spending, breaking a public API. Otherwise take the
@@ -44,10 +57,12 @@ description matches the task.
 
 ## Failure behaviour
 
-- Validate at the boundary and fail closed. No plausible-looking fallback, no silently dropped
-  case, no inferring what is missing.
+- Validate once, at the boundary, and fail closed. No plausible-looking fallback, no silently
+  dropped case, no inferring what is missing.
+- Behind the boundary, trust types, contracts and callers: no repeated checks and no handling of
+  states that cannot occur.
 - An error names the offending value and the contract it broke, without secrets or host paths.
-- Catch only the failures you expect, and do not hide them.
+- Catch only the failures you expect and can act on, and do not hide them.
 - Do not mutate inputs or historical records. The same input gives the same output.
 
 ## Tests
@@ -101,6 +116,7 @@ description matches the task.
 
 ## Done
 
-A change is done when it works end to end and the gate passes. Hand off in a few lines: what is
-complete, what you ran and what it showed, what is blocked, deferred or unverified, and the next
-step. Report failures as failures.
+A change is done when it works end to end, the gate passes, and you have read the whole diff
+against the request and cut what it does not need. Hand off in a few lines: what is complete, what
+you ran and what it showed, what is blocked, deferred or unverified, and the next step. Report
+failures as failures.

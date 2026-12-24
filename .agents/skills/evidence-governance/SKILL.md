@@ -5,8 +5,8 @@ description: Rules for work whose result is evidence rather than code. Use for r
 
 # Evidence and acceptance
 
-Use this for results that someone will rely on later. The project defines the concrete paths,
-commands and protocols; the stricter rule wins.
+Use this for results that someone will rely on later; exploration before that stays light. The
+project defines the concrete paths, commands and protocols; the stricter rule wins.
 
 ## Before running
 
@@ -56,8 +56,9 @@ commands and protocols; the stricter rule wins.
 2. Use independent reviewers in fresh contexts, without the author's conclusions. Between them they
    cover the code, the text and data, the architecture and archive, the evidence and method, and the
    requirements. They write only their own review file and run no heavy or hardware workloads.
-3. Each returns `ACCEPT` or `REJECT` with the number of blockers, the evidence for each (file and
-   line, or hash), the smallest fix, and separate non-blocking remarks. `ACCEPT` means no blockers.
+3. Each returns `ACCEPT` or `REJECT` with the number of blockers and, for each, the criterion it
+   breaks, the evidence (file and line, or hash) and the smallest fix. Anything that breaks no
+   criterion is a separate, non-blocking remark. `ACCEPT` means no blockers.
 4. After a `REJECT`, fix every blocker, rerun what the fixes affect, and start a new round with fresh
    reviewers. Do not argue a blocker away.
 5. Record every round, rejections included, then update the acceptance record and the manifest.
