@@ -1,10 +1,14 @@
-"""The master merge gate, the release branch builder and the workflow's runner."""
+"""The master merge gate, the release branch builder, the tag command and the workflow."""
 
 import importlib.util
 import json
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
+import yaml
 from conftest import call
 
 GATE = Path(__file__).resolve().parents[1] / ".github/scripts/master-merge-gate.py"
@@ -53,6 +57,72 @@ def event(
             "body": body,
         }
     }
+
+
+def commit_with(root: Path, parent: str, files: dict[str, str], message: str = "merge") -> str:
+    """Create a child of `parent` whose tree replaces `files`."""
+    with tempfile.TemporaryDirectory() as scratch_dir:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch_dir) / "index")}
+
+        def git(*args: str, input_text: str | None = None) -> str:
+            run = subprocess.run(
+                ["git", "-C", str(root), *args],
+                input=input_text,
+                capture_output=True,
+                text=True,
+                env=env,
+                check=True,
+            )
+            return run.stdout.strip()
+
+        git("read-tree", parent)
+        for path, content in files.items():
+            blob = git("hash-object", "-w", "--stdin", input_text=content)
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
+        tree = git("write-tree")
+    return call(root, "git", "commit-tree", tree, "-p", parent, "-m", message).stdout.strip()
+
+
+def origin_master(root: Path, files: dict[str, str] | None = None) -> str:
+    """Create a merged-master commit with `files` replaced and set `origin/master` to it."""
+    commit = commit_with(root, "master", files or {}, "merge release")
+    assert call(root, "git", "update-ref", "refs/remotes/origin/master", commit).returncode == 0
+    return commit
+
+
+def bare_remote(tmp_path: Path, name: str = "origin.git") -> Path:
+    """Create a bare remote whose HEAD is `master`."""
+    remote = tmp_path / name
+    assert call(tmp_path, "git", "init", "-q", "--bare", str(remote)).returncode == 0
+    assert call(remote, "git", "symbolic-ref", "HEAD", "refs/heads/master").returncode == 0
+    return remote
+
+
+def run_workflow(
+    root: Path, tmp_path: Path, remote: Path, event_path: Path, pr: str
+) -> subprocess.CompletedProcess[str]:
+    """Execute the workflow's own `run:` script with local values substituted."""
+    workflow = yaml.safe_load((root / ".github/workflows/master-merge-gate.yml").read_text())
+    steps = workflow["jobs"]["master-merge-gate"]["steps"]
+    script = "\n".join(step["run"] for step in steps if "run" in step)
+    script = script.replace('"https://github.com/${GITHUB_REPOSITORY}.git"', f'"{remote}"')
+    runner_temp = tmp_path / f"runner-{pr}"
+    runner_temp.mkdir()
+    env = {
+        **os.environ,
+        "GITHUB_REPOSITORY": "owner/demo",
+        "GITHUB_TOKEN": "test-token",
+        "RUNNER_TEMP": str(runner_temp),
+        "GITHUB_EVENT_PATH": str(event_path),
+        "PR_NUMBER": pr,
+    }
+    return subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
 
 
 def child_of_master(root: Path, tree: str) -> str:
@@ -153,7 +223,10 @@ def test_prepare_refuses_a_missing_master(project) -> None:
     result = call(root, ".agents/bin/agent-release", "prepare")
 
     assert result.returncode != 0
-    assert "cannot resolve master" in result.stdout
+    assert "cannot resolve origin/master" in result.stdout
+    named = call(root, ".agents/bin/agent-release", "prepare", "--master-ref", "refs/heads/nope")
+    assert named.returncode != 0
+    assert "cannot resolve --master-ref" in named.stdout
 
 
 def test_gate_accepts_a_prepared_release_pr(project) -> None:
@@ -374,8 +447,18 @@ def test_the_workflow_commands_reach_a_verdict(project, tmp_path: Path) -> None:
     source, _ = prepare_release(root, "0.2.0")
     call(root, "git", "branch", "-f", "pr-head", "release/v0.2.0")
     head = call(root, "git", "rev-parse", "pr-head").stdout.strip()
-    remote = tmp_path / "origin.git"
-    assert call(tmp_path, "git", "init", "-q", "--bare", str(remote)).returncode == 0
+    # The master copies of the trusted scripts differ, so a workflow reading them from master
+    # runs other code than develop's.
+    tampered = commit_with(
+        root,
+        "master",
+        {
+            ".github/scripts/run-master-gate.sh": "#!/bin/sh\necho 'wrong source: OK'\nexit 0\n",
+            ".github/scripts/master-merge-gate.py": "print('wrong source: OK')\n",
+        },
+    )
+    assert call(root, "git", "update-ref", "refs/heads/master", tampered).returncode == 0
+    remote = bare_remote(tmp_path)
     push = call(
         root,
         "git",
@@ -387,33 +470,14 @@ def test_the_workflow_commands_reach_a_verdict(project, tmp_path: Path) -> None:
         "refs/heads/pr-head:refs/pull/1/head",
     )
     assert push.returncode == 0, push.stdout
-    policy = tmp_path / "policy"
-    assert call(tmp_path, "git", "init", "-q", "--bare", str(policy)).returncode == 0
-    call(policy, "git", "remote", "add", "origin", str(remote))
-    assert (
-        call(
-            policy,
-            "git",
-            "fetch",
-            "-q",
-            "--no-tags",
-            "origin",
-            "+refs/heads/develop:refs/heads/develop",
-        ).returncode
-        == 0
-    )
-    script = call(policy, "git", "show", "refs/heads/develop:.github/scripts/run-master-gate.sh")
-    assert script.returncode == 0, script.stdout
-    runner = tmp_path / "run-master-gate.sh"
-    runner.write_text(script.stdout)
     event_path = tmp_path / "event.json"
     event_path.write_text(
         json.dumps(event(root, "release/v0.2.0", f"Develop-Source-SHA: {source}", head_sha=head))
     )
 
-    ok = call(tmp_path, "sh", str(runner), str(policy), str(event_path), "1")
+    ok = run_workflow(root, tmp_path, remote, event_path, "1")
 
-    assert ok.returncode == 0, ok.stdout
+    assert ok.returncode == 0, ok.stdout + ok.stderr
     assert "master merge gate: OK" in ok.stdout
 
     bad = call(root, "git", "rev-parse", "feat/x").stdout.strip()
@@ -425,24 +489,165 @@ def test_the_workflow_commands_reach_a_verdict(project, tmp_path: Path) -> None:
     )
     event_path.write_text(json.dumps(event(root, "feat/x", "", head_sha=bad)))
 
-    rejected = call(tmp_path, "sh", str(runner), str(policy), str(event_path), "2")
+    rejected = run_workflow(root, tmp_path, remote, event_path, "2")
 
     assert rejected.returncode != 0
-    assert "master accepts only" in rejected.stdout
+    assert "master accepts only" in rejected.stdout + rejected.stderr
+
+
+def test_the_gate_runs_the_trusted_scripts_not_the_pull_head(project, tmp_path: Path) -> None:
+    root = project("python")
+    source, _ = prepare_release(root, "0.2.0")
+    call(root, "git", "branch", "-f", "pr-head", "release/v0.2.0")
+    release = call(root, "git", "rev-parse", "pr-head").stdout.strip()
+    malicious = commit_with(
+        root,
+        release,
+        {
+            ".github/scripts/master-merge-gate.py": "print('malicious gate: OK')\n",
+            ".github/scripts/run-master-gate.sh": "#!/bin/sh\necho 'malicious runner'\nexit 0\n",
+            "README.md": "changed outside the projection\n",
+        },
+        "malicious",
+    )
+    call(root, "git", "branch", "-f", "pr-head", malicious)
+    remote = bare_remote(tmp_path)
+    push = call(
+        root,
+        "git",
+        "push",
+        "-q",
+        str(remote),
+        "develop",
+        "master",
+        "refs/heads/pr-head:refs/pull/1/head",
+    )
+    assert push.returncode == 0, push.stdout
+    event_path = tmp_path / "event.json"
+    event_path.write_text(
+        json.dumps(
+            event(root, "release/v0.2.0", f"Develop-Source-SHA: {source}", head_sha=malicious)
+        )
+    )
+
+    result = run_workflow(root, tmp_path, remote, event_path, "1")
+
+    assert result.returncode != 0
+    output = result.stdout + result.stderr
+    assert "master merge gate FAILED" in output
+    assert "changes a path" in output
+    assert "malicious" not in output
 
 
 def test_tag_creates_the_release_tag_on_origin_master(project) -> None:
+    root = project("python")
+    target = origin_master(root)
+
+    result = call(root, ".agents/bin/agent-release", "tag")
+
+    assert result.returncode == 0, result.stdout
+    assert call(root, "git", "rev-parse", "release-v0.1.0^{commit}").stdout.strip() == target
+    again = call(root, ".agents/bin/agent-release", "tag")
+    assert again.returncode == 0, again.stdout
+    assert "already exists" in again.stdout
+    assert call(root, "git", "rev-parse", "release-v0.1.0^{commit}").stdout.strip() == target
+
+
+def test_tag_refuses_a_tag_on_another_commit(project) -> None:
+    root = project("python")
+    target = origin_master(root)
+    assert call(root, ".agents/bin/agent-release", "tag").returncode == 0
+    later = commit_with(root, target, {}, "second merge")
+    assert call(root, "git", "update-ref", "refs/remotes/origin/master", later).returncode == 0
+
+    result = call(root, ".agents/bin/agent-release", "tag")
+
+    assert result.returncode != 0
+    assert "already exists" in result.stdout
+    assert call(root, "git", "rev-parse", "release-v0.1.0^{commit}").stdout.strip() == target
+
+
+def test_tag_selects_the_given_commit(project) -> None:
+    root = project("python")
+    first = origin_master(root)
+    bumped = (root / "pyproject.toml").read_text().replace("0.1.0", "0.2.0")
+    second = commit_with(root, first, {"pyproject.toml": bumped}, "second merge")
+    assert call(root, "git", "update-ref", "refs/remotes/origin/master", second).returncode == 0
+
+    result = call(root, ".agents/bin/agent-release", "tag", "--commit", first)
+
+    assert result.returncode == 0, result.stdout
+    assert call(root, "git", "rev-parse", "release-v0.1.0^{commit}").stdout.strip() == first
+    assert call(root, "git", "rev-parse", "--verify", "release-v0.2.0").returncode != 0
+
+
+def test_tag_rejects_a_commit_not_on_origin_master(project) -> None:
+    root = project("python")
+    origin_master(root)
+    develop = call(root, "git", "rev-parse", "develop").stdout.strip()
+
+    result = call(root, ".agents/bin/agent-release", "tag", "--commit", develop)
+
+    assert result.returncode != 0
+    assert "not on origin/master" in result.stdout
+
+
+def test_tag_refuses_the_initial_master_commit(project) -> None:
     root = project("python")
     master = call(root, "git", "rev-parse", "master").stdout.strip()
     assert call(root, "git", "update-ref", "refs/remotes/origin/master", master).returncode == 0
 
     result = call(root, ".agents/bin/agent-release", "tag")
 
+    assert result.returncode != 0
+    assert "initial commit" in result.stdout
+    assert "merge the release pull request" in result.stdout
+
+
+def test_tag_refuses_a_shallow_clone(project, tmp_path: Path) -> None:
+    root = project("python")
+    origin_master(root)
+    remote = bare_remote(tmp_path)
+    assert call(root, "git", "push", "-q", str(remote), "master").returncode == 0
+    shallow = tmp_path / "shallow"
+    clone = call(tmp_path, "git", "clone", "-q", "--depth", "1", f"file://{remote}", str(shallow))
+    assert clone.returncode == 0, clone.stdout
+
+    result = call(shallow, "python3", ".github/scripts/master-merge-gate.py", "tag")
+
+    assert result.returncode != 0
+    assert "shallow clone" in result.stdout
+
+
+def test_tag_refuses_inconsistent_manifests(project) -> None:
+    root = project("hybrid", cuda=False)
+    mismatched = (root / "pyproject.toml").read_text().replace("0.1.0", "0.2.0")
+    origin_master(root, {"pyproject.toml": mismatched})
+
+    result = call(root, ".agents/bin/agent-release", "tag")
+
+    assert result.returncode != 0
+    assert "must equal" in result.stdout
+
+
+def test_the_deployment_task_tags_from_a_master_checkout(project, tmp_path: Path) -> None:
+    root = project("python")
+    merged = origin_master(root)
+    remote = bare_remote(tmp_path)
+    assert (
+        call(root, "git", "push", "-q", str(remote), f"{merged}:refs/heads/master").returncode == 0
+    )
+    deploy = tmp_path / "deploy"
+    clone = call(tmp_path, "git", "clone", "-q", f"file://{remote}", str(deploy))
+    assert clone.returncode == 0, clone.stdout
+    assert not (deploy / ".agents").exists()
+
+    result = call(
+        deploy, "python3", ".github/scripts/master-merge-gate.py", "tag", "--commit", merged
+    )
+
     assert result.returncode == 0, result.stdout
-    assert call(root, "git", "rev-parse", "release-v0.1.0^{commit}").stdout.strip() == master
-    again = call(root, ".agents/bin/agent-release", "tag")
-    assert again.returncode != 0
-    assert "already exists" in again.stdout
+    assert call(deploy, "git", "rev-parse", "release-v0.1.0^{commit}").stdout.strip() == merged
 
 
 def test_tag_requires_a_fetched_origin_master(project) -> None:
@@ -452,6 +657,28 @@ def test_tag_requires_a_fetched_origin_master(project) -> None:
 
     assert result.returncode != 0
     assert "fetch origin first" in result.stdout
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_pyproject_version_accepts_either_quote(quote: str) -> None:
+    text = f"[project]\nversion = {quote}0.2.0{quote}\n"
+    assert gate.parse_pyproject_version(text) == "0.2.0"
+
+
+def test_gate_rejects_an_event_without_a_repository(project) -> None:
+    root = project("python")
+    payload = event(root, "feat/x", "")
+    payload["pull_request"]["head"]["repo"] = None
+
+    missing_head = gate.validate_event(root, payload)
+
+    assert any("same repository" in item for item in missing_head)
+    payload["pull_request"]["head"]["repo"] = {"full_name": "owner/demo"}
+    payload["pull_request"]["base"]["repo"] = None
+
+    missing_base = gate.validate_event(root, payload)
+
+    assert any("same repository" in item for item in missing_base)
 
 
 def test_the_project_rules_list_every_forbidden_path() -> None:

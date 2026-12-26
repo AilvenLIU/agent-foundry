@@ -71,11 +71,11 @@ def parse_pyproject_version(text: str) -> str | None:
         if line.startswith("[") and line.endswith("]"):
             section = line[1:-1].strip()
             continue
-        match = re.fullmatch(r'version\s*=\s*"([^"]*)"\s*(?:#.*)?', line)
+        match = re.fullmatch(r"""version\s*=\s*(["'])(.*?)\1\s*(?:#.*)?""", line)
         if match is not None and section == "project":
-            return match.group(1)
+            return match.group(2)
         if match is not None and section == "tool.poetry" and fallback is None:
-            fallback = match.group(1)
+            fallback = match.group(2)
     return fallback
 
 
@@ -293,7 +293,9 @@ def validate_event(repo: Path, event: Mapping[str, object]) -> list[str]:
         return []
     head_ref = str(head.get("ref", ""))
     violations = []
-    if head.get("repo", {}).get("full_name") != base.get("repo", {}).get("full_name"):
+    head_repo = (head.get("repo") or {}).get("full_name")
+    base_repo = (base.get("repo") or {}).get("full_name")
+    if head_repo is None or base_repo is None or head_repo != base_repo:
         violations.append("master accepts pull requests only from branches of the same repository")
     declared = branch_version(head_ref)
     if declared is None:
@@ -357,7 +359,12 @@ def prepare(repo: Path, source_ref: str, master_ref: str | None) -> list[str]:
             repo, f"refs/heads/{MASTER_BRANCH}"
         )
     if master is None:
-        return [*violations, f"cannot resolve {MASTER_BRANCH}; fetch origin or pass --master-ref"]
+        hint = (
+            f"cannot resolve --master-ref {master_ref}"
+            if master_ref
+            else f"cannot resolve origin/{MASTER_BRANCH}; fetch origin first"
+        )
+        return [*violations, hint]
     violations.extend(
         validate_version(
             target,
@@ -388,21 +395,39 @@ def prepare(repo: Path, source_ref: str, master_ref: str | None) -> list[str]:
     return []
 
 
-def tag_release(repo: Path) -> list[str]:
-    """Create `release-v<x.y.z>` on the merged `origin/master` commit, once."""
+def tag_release(repo: Path, commit_ref: str | None) -> list[str]:
+    """Create `release-v<x.y.z>` on a merged `master` commit, once."""
     master = resolve(repo, f"refs/remotes/origin/{MASTER_BRANCH}")
     if master is None:
         return [f"cannot resolve origin/{MASTER_BRANCH}; fetch origin first"]
-    version, path, violations = read_version(manifests_of(repo, tree_entries(repo, master)))
-    if version is None or path is None:
+    if run_git(repo, "rev-parse", "--is-shallow-repository").strip() == "true":
+        return ["this is a shallow clone; fetch the full history before tagging"]
+    target = master if commit_ref is None else resolve(repo, commit_ref)
+    if target is None:
+        return [f"cannot resolve commit {commit_ref}"]
+    if not is_ancestor(repo, target, master):
+        return [f"commit {target} is not on origin/{MASTER_BRANCH}"]
+    if not parents(repo, target):
+        return [
+            f"commit {target} is the generator's initial commit; "
+            "merge the release pull request before tagging"
+        ]
+    version, path, violations = read_version(manifests_of(repo, tree_entries(repo, target)))
+    if violations:
         return violations
+    if version is None or path is None:
+        return [f"no version in {PYPROJECT_MANIFEST} or {CMAKE_MANIFEST}"]
     if STRICT_VERSION.fullmatch(version) is None:
         return [f"{path} version must be <major>.<minor>.<patch> with no suffix: {version}"]
     tag = f"release-v{version}"
-    if resolve(repo, f"refs/tags/{tag}") is not None:
-        return [f"tag {tag} already exists; tags are never moved or deleted"]
-    run_git(repo, "update-ref", f"refs/tags/{tag}", master, "0" * 40)
-    print(f"tag:  {tag} -> {master}")
+    existing = resolve(repo, f"refs/tags/{tag}")
+    if existing == target:
+        print(f"tag:  {tag} already exists at {target}")
+        return []
+    if existing is not None:
+        return [f"tag {tag} already exists at {existing}; a released version cannot be reused"]
+    run_git(repo, "update-ref", f"refs/tags/{tag}", target, "0" * 40)
+    print(f"tag:  {tag} -> {target}")
     print(f"push: git push origin refs/tags/{tag}")
     return []
 
@@ -416,7 +441,8 @@ def main(argv: list[str] | None = None) -> int:
     build = commands.add_parser("prepare", help="create release/v<x.y.z> from a develop commit")
     build.add_argument("--source", default=DEVELOP_BRANCH)
     build.add_argument("--master-ref", default=None)
-    commands.add_parser("tag", help="tag the merged origin/master commit")
+    tag = commands.add_parser("tag", help="tag a merged master commit")
+    tag.add_argument("--commit", default=None)
     for command in commands.choices.values():
         command.add_argument("--repo", default=".", type=Path)
     args = parser.parse_args(argv)
@@ -424,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
         violations = validate_event(args.repo.resolve(), json.loads(args.event_path.read_text()))
         label = "master merge gate"
     elif args.command == "tag":
-        violations = tag_release(args.repo.resolve())
+        violations = tag_release(args.repo.resolve(), args.commit)
         label = "agent-release tag"
     else:
         violations = prepare(args.repo.resolve(), args.source, args.master_ref)

@@ -34,11 +34,12 @@ jobs:
           # GitHub runs this workflow from the default branch (develop), so the trusted script is
           # taken from that same ref. Pull-request code is never checked out or executed: the pull
           # head, master, develop and tags enter a bare object store only.
-          git init --quiet --bare policy
-          git -C policy remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          repo="${RUNNER_TEMP}/policy"
+          git init --quiet --bare "${repo}"
+          git -C "${repo}" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
-          git -C policy config http.extraheader "AUTHORIZATION: basic ${auth}"
-          git -C policy fetch --quiet --no-tags origin +refs/heads/develop:refs/heads/develop
-          git -C policy show refs/heads/develop:.github/scripts/run-master-gate.sh \
+          git -C "${repo}" config http.extraheader "AUTHORIZATION: basic ${auth}"
+          git -C "${repo}" fetch --quiet --no-tags origin +refs/heads/develop:refs/heads/develop
+          git -C "${repo}" show refs/heads/develop:.github/scripts/run-master-gate.sh \
             > "${RUNNER_TEMP}/run-master-gate.sh"
-          bash "${RUNNER_TEMP}/run-master-gate.sh" policy "${GITHUB_EVENT_PATH}" "${PR_NUMBER}"
+          bash "${RUNNER_TEMP}/run-master-gate.sh" "${repo}" "${GITHUB_EVENT_PATH}" "${PR_NUMBER}"

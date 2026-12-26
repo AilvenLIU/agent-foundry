@@ -24,12 +24,22 @@ hosted settings and how an existing project adopts the model.
   rise above the version on `master`. `agent-release prepare` refuses a version whose release
   branch (local or fetched remote-tracking) or tag already exists; the gate refuses a version
   whose tag exists; hosted rules refuse updates and deletions of release refs.
-- The tag is named `release-v<x.y.z>` and created on the merged `master` commit only after every
-  required deployment gate for that exact commit has succeeded. After that deployment, the
-  project's deployment job or a maintainer runs `.agents/bin/agent-release tag` on a clone with
-  `origin/master` fetched: it reads the version from that commit's manifest, refuses an existing
-  tag and creates the tag once, without retyping the name. Never tag a release branch, and never
-  tag a `master` commit whose deployment has not succeeded.
+- The tag is named `release-v<x.y.z>` and created on the `master` commit only after every required
+  deployment gate for that exact commit has succeeded. Never tag a release branch, and never tag a
+  `master` commit whose deployment has not succeeded.
+- Create it with the `tag` subcommand of `.github/scripts/master-merge-gate.py`, from a
+  full-history clone whose `origin/master` and tags are fetched; a shallow clone is refused. A
+  deployment job runs it in its checkout of the `master` commit, which carries no `.agents/`,
+  naming the deployed commit:
+  `python3 .github/scripts/master-merge-gate.py tag --commit <sha> --repo .`. A maintainer runs
+  `.agents/bin/agent-release tag` from a checkout of `develop`, optionally with `--commit <sha>`.
+  Without `--commit` the commit is the tip of `origin/master`.
+  The commit must lie on `origin/master`, must not be the generator's initial commit, and its
+  manifest must pass the same version checks as a release.
+- The command reads the version from that commit's manifest, creates the local tag only and prints
+  a push command; push the printed tag ref without force. A rerun on a commit already carrying the
+  tag succeeds without change; a tag on another commit is refused, and a released version is never
+  reused.
 - The tag is create-only: it is never moved, deleted or re-pointed. A correction takes the next
   version. An operational deployment id such as `master-<timestamp>-<sha>` is not a Git tag.
 
@@ -57,13 +67,15 @@ agent tooling, so reach the branch through a PR from a working branch after enab
 run every check that remains available, and put one
 `Hotfix-Validation-Tradeoff: <checks run and omissions>` line in the PR body. Do not claim the
 local gate ran. After the merge, carry the fix back to `develop` by a PR from a feature branch
-that cherry-picks the fix commit; never merge `master` or the hotfix branch into `develop` and
-never rebase, because a release commit is a deletion projection that would delete the
-development-stage paths from `develop`.
+that cherry-picks the fix commit, following the rule in `AGENTS.md`: merging or rebasing carries
+the release commit's deletion projection, which would delete the development-stage paths from
+`develop`.
 
 ## Hosted settings
 
-Repository files cannot set these; the repository owner does them once in the host settings:
+Repository files cannot set these; the repository owner does them once in GitHub: the default
+branch in the repository settings, branch rules in repository rulesets, tag rules in a tag
+ruleset, and the event policy in the Actions settings:
 
 - make `develop` the default branch, require a PR for `develop`, `master`, `release/*` and
   `hotfix/*`, and protect `develop` from deletion;
@@ -85,14 +97,16 @@ Repository files cannot set these; the repository owner does them once in the ho
 
 1. Create `develop` from the current default branch (`main`, or `master` where the project already
    has one) and keep an existing `master`; if there is none, create it at the same commit. Make
-   `develop` the default branch in the host settings, then delete `main` once it is no longer the
-   default.
+   `develop` the default branch in the host settings. When the project has `main`, delete it once
+   `develop` is the default.
 
    ```bash
-   git switch main            # or master
+   git switch main                # or master
    git branch develop
-   git branch master          # only when master does not exist yet
+   git branch master              # only when master does not exist yet
    git push -u origin develop master
+   git push origin --delete main  # only when the project has main
+   git branch -d main             # only when main exists locally
    ```
 
 2. On a feature branch from `develop`, sync the tooling and gate files as the `create-project` skill
