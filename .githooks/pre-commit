@@ -2,14 +2,12 @@
 # Refuse commits on the default branch and staged secrets. `git commit --no-verify` is the
 # user's way past a false positive.
 branch=$(git symbolic-ref --quiet --short HEAD)
-if git rev-parse --quiet --verify HEAD >/dev/null; then
-  case $branch in
-  main | master)
-    echo "commit rejected: work on a feature branch, not on $branch" >&2
-    exit 1
-    ;;
-  esac
-fi
+case $branch in
+main | master | develop | release/* | hotfix/*)
+  echo "commit rejected: work on a feature branch, not on $branch" >&2
+  exit 1
+  ;;
+esac
 
 files=$(git diff --cached --name-only --diff-filter=ACMR |
   grep -E '(^|/)(\.env(\..*)?|credentials(\..*)?|id_(rsa|ed25519|ecdsa))$|\.(pem|key|p12|pfx)$' |

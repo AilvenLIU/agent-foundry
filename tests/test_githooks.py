@@ -24,9 +24,19 @@ def test_staged_secrets_are_refused(project, name: str, text: str, allowed: bool
     assert (result.returncode == 0) == allowed, result.stdout
 
 
-def test_a_commit_on_main_is_refused(project) -> None:
+@pytest.mark.parametrize("branch", ["develop", "master", "main", "release/v1.2.3", "hotfix/v1.2.4"])
+def test_a_commit_on_a_protected_branch_is_refused(project, branch: str) -> None:
     root = project("python")
-    call(root, "git", "switch", "-q", "main")
+    call(root, "git", "branch", "-f", branch, "develop")
+    call(root, "git", "switch", "-q", branch)
+    result = call(root, "git", "commit", "-q", "--allow-empty", "-m", "chore: x")
+    assert result.returncode != 0
+    assert "feature branch" in result.stdout
+
+
+def test_an_orphan_first_commit_on_a_protected_branch_is_refused(project) -> None:
+    root = project("python")
+    assert call(root, "git", "checkout", "-q", "--orphan", "hotfix/v9.9.9").returncode == 0
     result = call(root, "git", "commit", "-q", "--allow-empty", "-m", "chore: x")
     assert result.returncode != 0
     assert "feature branch" in result.stdout

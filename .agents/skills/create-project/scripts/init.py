@@ -6,16 +6,24 @@ comes from templates/<fragment>/files/ and the agent tooling from this repositor
 """
 
 import argparse
+import importlib.util
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 FOUNDRY = Path(__file__).resolve().parents[4]
 TEMPLATES = FOUNDRY / "templates"
 TOOLING = (".agents", ".claude", ".githooks")
+# The gate files copied from `.github`; sync.py uses the same list.
+GATE_FILES = (
+    ".github/scripts/master-merge-gate.py",
+    ".github/scripts/run-master-gate.sh",
+    ".github/workflows/master-merge-gate.yml",
+)
 
 FRAGMENTS = {
     "python": ("python",),
@@ -50,7 +58,8 @@ def source_files(directory: Path) -> list[Path]:
 
 def copy_tooling(target: Path, fragments: tuple[str, ...]) -> None:
     skills = skipped_skills(fragments)
-    for file in (file for name in TOOLING for file in source_files(FOUNDRY / name)):
+    paths = [*TOOLING, *GATE_FILES]
+    for file in (file for name in paths for file in source_files(FOUNDRY / name)):
         path = file.relative_to(FOUNDRY)
         if path.parts[1] == "skills" and path.parts[2] in skills:
             continue
@@ -70,6 +79,70 @@ def copy_scaffold(target: Path, kind: str, values: dict[str, str]) -> None:
             destination = target / fill(str(file.relative_to(source)).removesuffix(".in"))
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(fill(file.read_text()))
+
+
+def load_gate():
+    """Load the merge-gate script so the forbidden-path predicate has one implementation."""
+    gate_path = FOUNDRY / ".github/scripts/master-merge-gate.py"
+    spec = importlib.util.spec_from_file_location("master_merge_gate", gate_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {gate_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def commit_branches(target: Path) -> None:
+    """Commit the production tree on `master`, then the full tree on `develop`.
+
+    Two phases keep development-stage paths off `master` while `develop` descends from it, so a
+    release PR shares history with `master`. Hooks are configured after both commits because they
+    refuse commits on either branch.
+    """
+    gate = load_gate()
+    listing = subprocess.run(
+        ["git", "ls-files", "-s", "-z"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    entries = []
+    for record in listing.split("\0"):
+        if not record:
+            continue
+        info, path = record.split("\t", 1)
+        mode, blob, _stage = info.split()
+        if not gate.is_development_only_path(path):
+            entries.append(f"{mode} {blob}\t{path}\0")
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
+        subprocess.run(
+            ["git", "update-index", "-z", "--index-info"],
+            cwd=target,
+            input="".join(entries),
+            text=True,
+            env=env,
+            check=True,
+        )
+        tree = subprocess.run(
+            ["git", "write-tree"], cwd=target, capture_output=True, text=True, env=env, check=True
+        ).stdout.strip()
+    master = subprocess.run(
+        ["git", "commit-tree", tree, "-m", "chore: initialise project from agent-foundry"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    for args in (
+        ("update-ref", "refs/heads/master", master),
+        ("update-ref", "refs/heads/develop", master),
+        ("symbolic-ref", "HEAD", "refs/heads/develop"),
+        ("commit", "-q", "-m", "chore: add agent tooling scaffolding"),
+        ("config", "core.hooksPath", ".githooks"),
+    ):
+        subprocess.run(["git", *args], cwd=target, check=True)
 
 
 def create_project(target: Path, kind: str, *, cuda: bool = True) -> None:
@@ -97,13 +170,9 @@ def create_project(target: Path, kind: str, *, cuda: bool = True) -> None:
     (target / "CLAUDE.md").write_text(compose("CLAUDE.md", fragments))
     (target / "README.md").write_text(f"# {target.name}\n")
 
-    for args in (
-        ("init", "-q", "-b", "main"),
-        ("config", "core.hooksPath", ".githooks"),
-        ("add", "."),
-        ("commit", "-q", "-m", "chore: initialise project from agent-foundry"),
-    ):
+    for args in (("init", "-q", "-b", "master"), ("add", ".")):
         subprocess.run(["git", *args], cwd=target, check=True)
+    commit_branches(target)
 
 
 def main() -> None:
@@ -119,7 +188,7 @@ def main() -> None:
         sys.exit(f"error: {error}")
     except subprocess.CalledProcessError as error:
         sys.exit(f"error: the files are written, but `{' '.join(error.cmd)}` failed")
-    print(f"Created {target}, committed on main.")
+    print(f"Created {target}, committed on develop.")
     if args.kind != "cpp":
         # Poetry prefers an activated environment to the project's own, and would install into it.
         install = (

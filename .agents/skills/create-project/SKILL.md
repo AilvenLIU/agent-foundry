@@ -12,8 +12,9 @@ python3 .agents/skills/create-project/scripts/init.py <dir> --type python|cpp|hy
 ```
 
 The directory name becomes the project name. The result has `AGENTS.md`, the agent tooling, a
-scaffold that builds, and one commit on `main`. Fill in `## Project` in its `AGENTS.md` with what an
-agent cannot learn from the code.
+scaffold that builds, and two branches: `develop` (the default, checked out) with every file, and
+`master`, an initial commit whose tree holds only the production files. Fill in `## Project` in
+its `AGENTS.md` with what an agent cannot learn from the code.
 
 ## Existing project
 
@@ -36,3 +37,5 @@ agent cannot learn from the code.
    `agent-build` and `.agents/constraints`, and update them.
 6. Check: `git config core.hooksPath` is `.githooks`, `agent-roadmap validate` passes if there is a
    roadmap, and `agent-precommit` passes on a real change.
+7. To adopt the `develop`/`master` branch model, follow the `branch-governance` skill. Its first
+   release projection removes the development-stage paths still on the old default branch.

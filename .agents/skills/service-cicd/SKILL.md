@@ -18,10 +18,10 @@ validate -> build once -> store locally -> deploy (protected) -> verify -> tag
 - CI runs the project's own build and test commands. It does not define a second build graph.
 - The artefact is built once, and publishing and deployment promote those exact bytes by digest.
   No job rebuilds, or resolves a branch, a tag or `latest`, later in the pipeline.
-- Automatic publication and production deployment happen only on a `push` to the default branch,
-  for the exact `github.sha`. Pull requests, tags, schedules, manual dispatch and other branches
-  never deploy automatically. A manual deployment or rollback is an operator action that still
-  promotes a verified artefact from the default branch.
+- Automatic publication and production deployment happen only on a `push` to `master`, for the
+  exact `github.sha`. Pull requests, tags, schedules, manual dispatch and other branches never
+  deploy automatically. A manual deployment or rollback is an operator action that still promotes a
+  verified artefact from `master`.
 - Deployments are serialised per environment with `cancel-in-progress: false`. Read the branch tip
   again immediately before activation, because serialising does not stop a rerun of an old commit.
 - Rollback is a separate protected workflow that selects a retained release and uses the same host
@@ -60,12 +60,10 @@ diagnostics, deployment and rollback. Artefacts go to a fixed store on the build
 
 ## Tags and releases
 
-- When a project tags releases, a separate job with the only `contents: write` creates
-  `v<major>.<minor>.<patch>` after that SHA has deployed successfully. The version comes from the
-  manifest at that commit. Tags are created once and never moved or deleted; a correction takes the
-  next version, and a rerun on a tagged commit succeeds without changing anything.
-- A deployment id such as `main-<timestamp>-<sha>` belongs in the artefact and host records, not in
-  Git tags.
+- When a project tags releases, a separate job with the only `contents: write` runs the `tag`
+  command that `branch-governance` names after the deployed SHA has succeeded on `master`.
+- A deployment id such as `master-<timestamp>-<sha>` belongs in the artefact and host records, not
+  in Git tags.
 - A retry may finish missing publication surfaces, but fails if a published version already exists
   with different bytes.
 

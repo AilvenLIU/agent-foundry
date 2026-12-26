@@ -18,9 +18,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from init import GATE_FILES
+
 FOUNDRY = Path(__file__).resolve().parents[4]
 # .codex is no longer generated; it stays in scope so that old copies are removed.
-SCOPE = (".agents", ".claude", ".codex", ".githooks")
+SCOPE = (".agents", ".claude", ".codex", ".githooks", *GATE_FILES)
 CANDIDATES = 60
 
 
