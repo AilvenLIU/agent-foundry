@@ -60,13 +60,11 @@ diagnostics, deployment and rollback. Artefacts go to a fixed store on the build
 
 ## Tags and releases
 
-- When a project tags releases, a separate job with the only `contents: write` creates
-  `release-v<major>.<minor>.<patch>` after that SHA has deployed successfully. The version comes
-  from the manifest at that commit. Tags are created once and never moved or deleted; a correction
-  takes the next version, and a rerun on a tagged commit succeeds without changing anything.
+- When a project tags releases, a separate job with the only `contents: write` runs
+  `agent-release tag` (see `branch-governance`) on the `master` commit after that SHA has deployed
+  successfully. A rerun on an already tagged commit succeeds without changing anything.
 - A deployment id such as `master-<timestamp>-<sha>` belongs in the artefact and host records, not
   in Git tags.
-- The branch model and the `master` promotion flow are in the `branch-governance` skill.
 - A retry may finish missing publication surfaces, but fails if a published version already exists
   with different bytes.
 

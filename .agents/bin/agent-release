@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Build release/v<x.y.z> as the deletion-only projection of a develop commit.
+# Run an agent-release subcommand: prepare builds release/v<x.y.z>, tag tags the merged master commit.
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
-if [[ ${1:-} == prepare ]]; then
-  shift
-fi
-exec python3 "$root/.github/scripts/master-merge-gate.py" prepare --repo "$root" "$@"
+command=${1:-prepare}
+shift || true
+exec python3 "$root/.github/scripts/master-merge-gate.py" "$command" --repo "$root" "$@"

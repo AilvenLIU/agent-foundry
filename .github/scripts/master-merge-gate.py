@@ -43,13 +43,14 @@ TreeEntry = tuple[str, str, str]
 
 
 def is_development_only_path(path: str) -> bool:
-    """Return whether `path` is a development-stage path forbidden on `master`."""
-    if path in DEVELOPMENT_ONLY_FILES:
+    """Return whether `path` is a development-stage path forbidden on `master`, ignoring case."""
+    lowered = path.lower()
+    if lowered in {name.lower() for name in DEVELOPMENT_ONLY_FILES}:
         return True
-    if any(path == root or path.startswith(f"{root}/") for root in DEVELOPMENT_ONLY_ROOTS):
+    if any(lowered == root or lowered.startswith(f"{root}/") for root in DEVELOPMENT_ONLY_ROOTS):
         return True
-    if path == "docs" or path.startswith("docs/"):
-        return not (path == CHANGELOG_DIR or path.startswith(f"{CHANGELOG_DIR}/"))
+    if lowered == "docs" or lowered.startswith("docs/"):
+        return not (lowered == CHANGELOG_DIR or lowered.startswith(f"{CHANGELOG_DIR}/"))
     return False
 
 
@@ -59,11 +60,6 @@ def branch_version(branch: str) -> tuple[int, int, int] | None:
     if match is None:
         return None
     return int(match.group(1)), int(match.group(2)), int(match.group(3))
-
-
-def format_version(version: tuple[int, int, int]) -> str:
-    """Return the dotted text of a parsed version."""
-    return ".".join(str(part) for part in version)
 
 
 def parse_pyproject_version(text: str) -> str | None:
@@ -76,11 +72,9 @@ def parse_pyproject_version(text: str) -> str | None:
             section = line[1:-1].strip()
             continue
         match = re.fullmatch(r'version\s*=\s*"([^"]*)"\s*(?:#.*)?', line)
-        if match is None:
-            continue
-        if section == "project":
+        if match is not None and section == "project":
             return match.group(1)
-        if section == "tool.poetry" and fallback is None:
+        if match is not None and section == "tool.poetry" and fallback is None:
             fallback = match.group(1)
     return fallback
 
@@ -88,18 +82,15 @@ def parse_pyproject_version(text: str) -> str | None:
 def parse_cmake_version(text: str) -> str | None:
     """Return the version argument of the root `project(...)` call in CMake text."""
     call = PROJECT_CALL.search(text)
-    if call is None:
-        return None
-    match = CMAKE_VERSION.search(call.group(1))
+    match = CMAKE_VERSION.search(call.group(1)) if call is not None else None
     return None if match is None else match.group(1)
 
 
 def read_version(manifests: Mapping[str, str]) -> tuple[str | None, str | None, list[str]]:
     """Return the authoritative version, its manifest path and any mirror violations.
 
-    CMake owns the version when a root `CMakeLists.txt` exists (cpp and hybrid projects);
-    otherwise `pyproject.toml` does. A hybrid `pyproject.toml` must mirror the CMake
-    version exactly.
+    A root `CMakeLists.txt` owns the version (cpp and hybrid); otherwise `pyproject.toml` does.
+    A hybrid `pyproject.toml` must mirror the CMake version exactly.
     """
     if CMAKE_MANIFEST in manifests:
         version = parse_cmake_version(manifests[CMAKE_MANIFEST])
@@ -110,8 +101,8 @@ def read_version(manifests: Mapping[str, str]) -> tuple[str | None, str | None, 
             mirrored = parse_pyproject_version(manifests[PYPROJECT_MANIFEST])
             if mirrored != version:
                 violations.append(
-                    f"{PYPROJECT_MANIFEST} version {mirrored} must equal the authoritative "
-                    f"{CMAKE_MANIFEST} version {version}"
+                    f"{PYPROJECT_MANIFEST} version {mirrored} must equal {CMAKE_MANIFEST} "
+                    f"version {version}"
                 )
         return version, CMAKE_MANIFEST, violations
     if PYPROJECT_MANIFEST in manifests:
@@ -131,8 +122,7 @@ def validate_version(
 ) -> list[str]:
     """Return violations of the release version identity for a master-bound PR.
 
-    `allow_equal` holds only while `master` is still the generator's initial commit, so a new
-    project's first release carries its initial version.
+    `allow_equal` holds only while `master` is still the generator's initial commit.
     """
     declared = branch_version(head_ref)
     if declared is None:
@@ -142,29 +132,27 @@ def validate_version(
         return violations
     if STRICT_VERSION.fullmatch(version) is None:
         violations.append(
-            f"{path} version must be <major>.<minor>.<patch> without a pre-release or "
-            f"build suffix: {version}"
+            f"{path} version must be <major>.<minor>.<patch> with no suffix: {version}"
         )
         return violations
-    if version != format_version(declared):
+    if version != ".".join(str(part) for part in declared):
         violations.append(
-            f"branch name declares version {format_version(declared)} but {path} declares {version}"
+            f"branch name declares {'.'.join(map(str, declared))} but {path} declares {version}"
         )
         return violations
     master_version, master_path, master_violations = read_version(master_manifests)
+    violations.extend(master_violations)
     if master_path is None:
         return violations
-    violations.extend(master_violations)
     if master_version is None or STRICT_VERSION.fullmatch(master_version) is None:
         violations.append(
-            f"{master_path} on {MASTER_BRANCH} must declare a strict semantic version before "
-            "comparison"
+            f"{master_path} on {MASTER_BRANCH} must declare a strict semantic version"
         )
         return violations
     current = tuple(int(part) for part in master_version.split("."))
     if declared < current or (declared == current and not allow_equal):
         violations.append(
-            f"candidate version {version} must be strictly greater than the {MASTER_BRANCH} "
+            f"version {version} must be strictly greater than {MASTER_BRANCH} "
             f"version {master_version}"
         )
     return violations
@@ -182,20 +170,18 @@ def validate_projection(
             violations.append(f"release tree changes a path relative to the develop source: {path}")
     for path in sorted(source.keys() - release.keys()):
         if not is_development_only_path(path):
-            violations.append(
-                f"release tree deletes a path outside the development-stage list: {path}"
-            )
+            violations.append(f"release tree deletes a path outside the allowlist: {path}")
     return violations
 
 
 def body_fields(body: str, label: str) -> list[str]:
     """Return the value of every `Label: value` line in a pull-request body."""
     prefix = f"{label.lower()}:"
-    values = []
-    for line in body.splitlines():
-        if line.strip().lower().startswith(prefix):
-            values.append(line.strip()[len(prefix) :].strip())
-    return values
+    return [
+        line.strip()[len(prefix) :].strip()
+        for line in body.splitlines()
+        if line.strip().lower().startswith(prefix)
+    ]
 
 
 def run_git(
@@ -242,14 +228,12 @@ def parents(repo: Path, commit: str) -> list[str]:
 
 def tree_entries(repo: Path, rev: str) -> dict[str, TreeEntry]:
     """Map every path of the tree at `rev` to its mode, type and object id."""
-    listing = run_git(repo, "ls-tree", "-r", "-z", rev)
-    entries = {}
-    for record in listing.split("\0"):
-        if not record:
-            continue
-        meta, path = record.split("\t", 1)
-        mode, kind, blob = meta.split()
-        entries[path] = (mode, kind, blob)
+    entries: dict[str, TreeEntry] = {}
+    for record in run_git(repo, "ls-tree", "-r", "-z", rev).split("\0"):
+        if record:
+            meta, path = record.split("\t", 1)
+            mode, kind, blob = meta.split()
+            entries[path] = (mode, kind, blob)
     return entries
 
 
@@ -260,6 +244,14 @@ def manifests_of(repo: Path, tree: Mapping[str, TreeEntry]) -> dict[str, str]:
         for path in (CMAKE_MANIFEST, PYPROJECT_MANIFEST)
         if path in tree
     }
+
+
+def tag_violation(repo: Path, version: str) -> list[str]:
+    """Return a violation when the release tag for `version` already exists."""
+    tag = f"release-v{version}"
+    if resolve(repo, f"refs/tags/{tag}") is None:
+        return []
+    return [f"tag {tag} already exists; a released version cannot be reused"]
 
 
 def validate_release_source(
@@ -303,7 +295,8 @@ def validate_event(repo: Path, event: Mapping[str, object]) -> list[str]:
     violations = []
     if head.get("repo", {}).get("full_name") != base.get("repo", {}).get("full_name"):
         violations.append("master accepts pull requests only from branches of the same repository")
-    if branch_version(head_ref) is None:
+    declared = branch_version(head_ref)
+    if declared is None:
         violations.append(
             "master accepts only release/v<major>.<minor>.<patch> or "
             "hotfix/v<major>.<minor>.<patch> branches"
@@ -325,12 +318,10 @@ def validate_event(repo: Path, event: Mapping[str, object]) -> list[str]:
             head_ref,
             manifests_of(repo, head_tree),
             manifests_of(repo, tree_entries(repo, master_sha)),
-            allow_equal=not parents(repo, master_sha),
+            allow_equal=head_ref.startswith("release/") and not parents(repo, master_sha),
         )
     )
-    tag = f"release-v{format_version(branch_version(head_ref))}"
-    if resolve(repo, f"refs/tags/{tag}") is not None:
-        violations.append(f"tag {tag} already exists; a released version cannot be reused")
+    violations.extend(tag_violation(repo, ".".join(map(str, declared))))
     body = str(pull.get("body") or "")
     if head_ref.startswith("release/"):
         violations.extend(validate_release_source(repo, head_sha, head_tree, body))
@@ -349,42 +340,32 @@ def prepare(repo: Path, source_ref: str, master_ref: str | None) -> list[str]:
     if source_sha is None:
         return [f"cannot resolve source ref {source_ref}"]
     source_tree = tree_entries(repo, source_sha)
-    version, path, violations = read_version(manifests_of(repo, source_tree))
+    source_manifests = manifests_of(repo, source_tree)
+    version, path, violations = read_version(source_manifests)
     if version is None or path is None:
         return violations
     if STRICT_VERSION.fullmatch(version) is None:
-        return [f"{path} version must be <major>.<minor>.<patch> without a suffix: {version}"]
+        return [f"{path} version must be <major>.<minor>.<patch> with no suffix: {version}"]
     target = f"release/v{version}"
-    if resolve(repo, f"refs/heads/{target}") is not None:
-        return [f"branch {target} already exists; a release ref is created once"]
-    if resolve(repo, f"refs/tags/release-v{version}") is not None:
-        return [f"tag release-v{version} already exists; a released version cannot be reused"]
-    master = (
-        resolve(repo, master_ref)
-        if master_ref
-        else resolve(repo, f"refs/remotes/origin/{MASTER_BRANCH}")
-        or resolve(repo, f"refs/heads/{MASTER_BRANCH}")
-    )
-    if master is not None:
-        master_version, master_path, master_violations = read_version(
-            manifests_of(repo, tree_entries(repo, master))
+    if resolve(repo, f"refs/heads/{target}") or resolve(repo, f"refs/remotes/origin/{target}"):
+        return [f"branch {target} already exists; fetch origin and choose a new version"]
+    violations.extend(tag_violation(repo, version))
+    if master_ref:
+        master = resolve(repo, master_ref)
+    else:
+        master = resolve(repo, f"refs/remotes/origin/{MASTER_BRANCH}") or resolve(
+            repo, f"refs/heads/{MASTER_BRANCH}"
         )
-        violations.extend(master_violations)
-        if master_version is not None and master_path is not None:
-            if STRICT_VERSION.fullmatch(master_version) is None:
-                violations.append(
-                    f"{master_path} on {MASTER_BRANCH} must declare a strict semantic version"
-                )
-            else:
-                current = tuple(int(p) for p in master_version.split("."))
-                initial = not parents(repo, master)
-                if branch_version(target) < current or (
-                    branch_version(target) == current and not initial
-                ):
-                    violations.append(
-                        f"version {version} must be strictly greater than the {MASTER_BRANCH} "
-                        f"version {master_version}"
-                    )
+    if master is None:
+        return [*violations, f"cannot resolve {MASTER_BRANCH}; fetch origin or pass --master-ref"]
+    violations.extend(
+        validate_version(
+            target,
+            source_manifests,
+            manifests_of(repo, tree_entries(repo, master)),
+            allow_equal=not parents(repo, master),
+        )
+    )
     if violations:
         return violations
     index_lines = "".join(
@@ -407,21 +388,44 @@ def prepare(repo: Path, source_ref: str, master_ref: str | None) -> list[str]:
     return []
 
 
+def tag_release(repo: Path) -> list[str]:
+    """Create `release-v<x.y.z>` on the merged `origin/master` commit, once."""
+    master = resolve(repo, f"refs/remotes/origin/{MASTER_BRANCH}")
+    if master is None:
+        return [f"cannot resolve origin/{MASTER_BRANCH}; fetch origin first"]
+    version, path, violations = read_version(manifests_of(repo, tree_entries(repo, master)))
+    if version is None or path is None:
+        return violations
+    if STRICT_VERSION.fullmatch(version) is None:
+        return [f"{path} version must be <major>.<minor>.<patch> with no suffix: {version}"]
+    tag = f"release-v{version}"
+    if resolve(repo, f"refs/tags/{tag}") is not None:
+        return [f"tag {tag} already exists; tags are never moved or deleted"]
+    run_git(repo, "update-ref", f"refs/tags/{tag}", master, "0" * 40)
+    print(f"tag:  {tag} -> {master}")
+    print(f"push: git push origin refs/tags/{tag}")
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Run the gate or the release builder."""
+    """Run the gate, the release builder or the tag command."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     gate = commands.add_parser("gate", help="validate a master-bound pull-request event")
     gate.add_argument("--event-path", required=True, type=Path)
-    gate.add_argument("--repo", default=".", type=Path)
     build = commands.add_parser("prepare", help="create release/v<x.y.z> from a develop commit")
     build.add_argument("--source", default=DEVELOP_BRANCH)
     build.add_argument("--master-ref", default=None)
-    build.add_argument("--repo", default=".", type=Path)
+    commands.add_parser("tag", help="tag the merged origin/master commit")
+    for command in commands.choices.values():
+        command.add_argument("--repo", default=".", type=Path)
     args = parser.parse_args(argv)
     if args.command == "gate":
         violations = validate_event(args.repo.resolve(), json.loads(args.event_path.read_text()))
         label = "master merge gate"
+    elif args.command == "tag":
+        violations = tag_release(args.repo.resolve())
+        label = "agent-release tag"
     else:
         violations = prepare(args.repo.resolve(), args.source, args.master_ref)
         label = "agent-release prepare"

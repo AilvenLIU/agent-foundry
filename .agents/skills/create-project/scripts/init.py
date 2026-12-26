@@ -17,7 +17,13 @@ from pathlib import Path
 
 FOUNDRY = Path(__file__).resolve().parents[4]
 TEMPLATES = FOUNDRY / "templates"
-TOOLING = (".agents", ".claude", ".github", ".githooks")
+TOOLING = (".agents", ".claude", ".githooks")
+# The gate files copied from `.github`; sync.py uses the same list.
+GATE_FILES = (
+    ".github/scripts/master-merge-gate.py",
+    ".github/scripts/run-master-gate.sh",
+    ".github/workflows/master-merge-gate.yml",
+)
 
 FRAGMENTS = {
     "python": ("python",),
@@ -52,7 +58,8 @@ def source_files(directory: Path) -> list[Path]:
 
 def copy_tooling(target: Path, fragments: tuple[str, ...]) -> None:
     skills = skipped_skills(fragments)
-    for file in (file for name in TOOLING for file in source_files(FOUNDRY / name)):
+    paths = [*TOOLING, *GATE_FILES]
+    for file in (file for name in paths for file in source_files(FOUNDRY / name)):
         path = file.relative_to(FOUNDRY)
         if path.parts[1] == "skills" and path.parts[2] in skills:
             continue

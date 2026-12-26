@@ -34,6 +34,14 @@ def test_a_commit_on_a_protected_branch_is_refused(project, branch: str) -> None
     assert "feature branch" in result.stdout
 
 
+def test_an_orphan_first_commit_on_a_protected_branch_is_refused(project) -> None:
+    root = project("python")
+    assert call(root, "git", "checkout", "-q", "--orphan", "hotfix/v9.9.9").returncode == 0
+    result = call(root, "git", "commit", "-q", "--allow-empty", "-m", "chore: x")
+    assert result.returncode != 0
+    assert "feature branch" in result.stdout
+
+
 @pytest.mark.parametrize(
     ("trailer", "allowed"),
     [

@@ -6,7 +6,7 @@ Cursor and other readers of those files share one source.
 
 Current models already know how to build, test, navigate and look things up. The foundry therefore
 holds only what they cannot know: the owner's decisions, the pitfalls that models really hit, and
-three small tools.
+four small tools.
 
 ## Create a project
 
@@ -26,8 +26,8 @@ python3 .agents/skills/create-project/scripts/init.py /path/to/project --type py
 - `.agents/bin/agent-precommit`, the gate: format, lint, type-check, build and test what changed.
   `agent-commit` runs it and commits the named files.
 - `.agents/bin/agent-roadmap`: phases and tasks in dependency order, for work that spans sessions.
-- `.agents/bin/agent-release`, the release builder: runs after a version bump on `develop` and
-  creates the sanitised `release/v<x.y.z>` branch.
+- `.agents/bin/agent-release`: runs after a version bump on `develop` and creates the sanitised
+  `release/v<x.y.z>` branch; its `tag` command tags the merged `master` commit once it is deployed.
 - `.github/workflows/master-merge-gate.yml`: checks every PR to `master` for its source branch,
   tree, version and deletion-only release projection.
 - `.githooks/`: rejects commits on `develop`, `master`, `release/*`, `hotfix/*` or `main`, staged

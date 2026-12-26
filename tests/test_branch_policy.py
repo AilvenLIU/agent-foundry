@@ -1,6 +1,7 @@
-"""The master merge gate and the release branch builder."""
+"""The master merge gate, the release branch builder and the workflow's runner."""
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -34,17 +35,32 @@ def prepare_release(root: Path, version: str) -> tuple[str, str]:
     return source, result.stdout
 
 
-def event(root: Path, head_ref: str, body: str) -> dict:
-    head_sha = call(root, "git", "rev-parse", "pr-head").stdout.strip()
-    master_sha = call(root, "git", "rev-parse", "master").stdout.strip()
-    name = "owner/demo"
+def event(
+    root: Path,
+    head_ref: str,
+    body: str,
+    *,
+    head_repo: str = "owner/demo",
+    head_sha: str | None = None,
+    master_sha: str | None = None,
+) -> dict:
+    head_sha = head_sha or call(root, "git", "rev-parse", "pr-head").stdout.strip()
+    master_sha = master_sha or call(root, "git", "rev-parse", "master").stdout.strip()
     return {
         "pull_request": {
-            "base": {"ref": "master", "sha": master_sha, "repo": {"full_name": name}},
-            "head": {"ref": head_ref, "sha": head_sha, "repo": {"full_name": name}},
+            "base": {"ref": "master", "sha": master_sha, "repo": {"full_name": "owner/demo"}},
+            "head": {"ref": head_ref, "sha": head_sha, "repo": {"full_name": head_repo}},
             "body": body,
         }
     }
+
+
+def child_of_master(root: Path, tree: str) -> str:
+    """Create a commit with `tree` as a child of master and make it the master tip."""
+    master = call(root, "git", "rev-parse", "master").stdout.strip()
+    merged = call(root, "git", "commit-tree", tree, "-p", master, "-m", "merge").stdout.strip()
+    assert call(root, "git", "update-ref", "refs/heads/master", merged).returncode == 0
+    return merged
 
 
 def test_prepare_projects_develop_without_development_paths(project) -> None:
@@ -95,10 +111,8 @@ def test_prepare_refuses_a_version_below_master(project) -> None:
 def test_prepare_refuses_reusing_a_released_version(project) -> None:
     root = project("python")
     assert call(root, "git", "switch", "-q", "develop").returncode == 0
-    master = call(root, "git", "rev-parse", "master").stdout.strip()
     tree = call(root, "git", "rev-parse", "master^{tree}").stdout.strip()
-    merged = call(root, "git", "commit-tree", tree, "-p", master, "-m", "merge").stdout.strip()
-    assert call(root, "git", "update-ref", "refs/heads/master", merged).returncode == 0
+    child_of_master(root, tree)
 
     result = call(root, ".agents/bin/agent-release", "prepare")
 
@@ -115,6 +129,31 @@ def test_prepare_refuses_an_existing_release_tag(project) -> None:
 
     assert result.returncode != 0
     assert "already exists" in result.stdout
+
+
+def test_prepare_refuses_an_existing_remote_release_branch(project) -> None:
+    root = project("python")
+    assert call(root, "git", "switch", "-q", "develop").returncode == 0
+    assert (
+        call(root, "git", "update-ref", "refs/remotes/origin/release/v0.1.0", "develop").returncode
+        == 0
+    )
+
+    result = call(root, ".agents/bin/agent-release", "prepare")
+
+    assert result.returncode != 0
+    assert "already exists" in result.stdout
+
+
+def test_prepare_refuses_a_missing_master(project) -> None:
+    root = project("python")
+    assert call(root, "git", "switch", "-q", "develop").returncode == 0
+    assert call(root, "git", "update-ref", "-d", "refs/heads/master").returncode == 0
+
+    result = call(root, ".agents/bin/agent-release", "prepare")
+
+    assert result.returncode != 0
+    assert "cannot resolve master" in result.stdout
 
 
 def test_gate_accepts_a_prepared_release_pr(project) -> None:
@@ -142,6 +181,12 @@ def test_gate_rejects_a_source_that_is_not_a_release_branch(project) -> None:
     assert any("master accepts only" in item for item in violations)
 
 
+def test_gate_rejects_a_fork_pull_request(project) -> None:
+    root = project("python")
+    violations = gate.validate_event(root, event(root, "feat/x", "", head_repo="someone/demo"))
+    assert any("same repository" in item for item in violations)
+
+
 def test_gate_requires_the_hotfix_tradeoff_field(project) -> None:
     root = project("python")
     call(root, "git", "switch", "-q", "-c", "feat/hotfix", "master")
@@ -157,16 +202,116 @@ def test_gate_requires_the_hotfix_tradeoff_field(project) -> None:
     assert gate.validate_event(root, present) == []
 
 
+def test_gate_rejects_a_hotfix_still_at_the_initial_version(project) -> None:
+    root = project("python")
+    tree = call(root, "git", "rev-parse", "master^{tree}").stdout.strip()
+    master = call(root, "git", "rev-parse", "master").stdout.strip()
+    head = call(root, "git", "commit-tree", tree, "-p", master, "-m", "hotfix").stdout.strip()
+    call(root, "git", "branch", "-f", "pr-head", head)
+    body = "Hotfix-Validation-Tradeoff: lint only"
+
+    violations = gate.validate_event(root, event(root, "hotfix/v0.1.0", body))
+
+    assert any("strictly greater" in item for item in violations)
+
+
+def test_gate_rejects_equal_version_once_master_has_history(project) -> None:
+    root = project("python")
+    assert call(root, "git", "switch", "-q", "develop").returncode == 0
+    source = call(root, "git", "rev-parse", "develop").stdout.strip()
+    master_tree = call(root, "git", "rev-parse", "master^{tree}").stdout.strip()
+    child_of_master(root, master_tree)
+    develop_tree = call(root, "git", "rev-parse", "develop^{tree}").stdout.strip()
+    head = call(
+        root, "git", "commit-tree", develop_tree, "-p", source, "-m", "release"
+    ).stdout.strip()
+    call(root, "git", "branch", "-f", "pr-head", head)
+
+    violations = gate.validate_event(
+        root, event(root, "release/v0.1.0", f"Develop-Source-SHA: {source}")
+    )
+
+    assert any("strictly greater" in item for item in violations)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("", "Develop-Source-SHA"),
+        ("Develop-Source-SHA: abc", "Develop-Source-SHA"),
+        ("Develop-Source-SHA: " + "0" * 40, "not a commit"),
+    ],
+)
+def test_gate_rejects_a_missing_or_invalid_develop_source(project, body, expected) -> None:
+    root = project("python")
+    source, _ = prepare_release(root, "0.2.0")
+    call(root, "git", "branch", "-f", "pr-head", "release/v0.2.0")
+
+    violations = gate.validate_event(root, event(root, "release/v0.2.0", body))
+
+    assert any(expected in item for item in violations)
+
+
+def test_gate_rejects_a_head_that_is_not_the_source_child(project) -> None:
+    root = project("python")
+    source, _ = prepare_release(root, "0.2.0")
+    tree = call(root, "git", "rev-parse", "release/v0.2.0^{tree}").stdout.strip()
+    master = call(root, "git", "rev-parse", "master").stdout.strip()
+    head = call(root, "git", "commit-tree", tree, "-p", source, "-p", master, "-m", "two")
+    call(root, "git", "branch", "-f", "pr-head", head.stdout.strip())
+
+    violations = gate.validate_event(
+        root, event(root, "release/v0.2.0", f"Develop-Source-SHA: {source}")
+    )
+
+    assert any("only parent" in item for item in violations)
+
+
+def test_gate_rejects_a_source_not_reachable_from_develop(project) -> None:
+    root = project("python")
+    source, _ = prepare_release(root, "0.2.0")
+    tree = call(root, "git", "rev-parse", "release/v0.2.0^{tree}").stdout.strip()
+    master = call(root, "git", "rev-parse", "master").stdout.strip()
+    other = call(root, "git", "commit-tree", tree, "-p", master, "-m", "other").stdout.strip()
+    head = call(root, "git", "commit-tree", tree, "-p", other, "-m", "head").stdout.strip()
+    call(root, "git", "branch", "-f", "pr-head", head)
+
+    violations = gate.validate_event(
+        root, event(root, "release/v0.2.0", f"Develop-Source-SHA: {other}")
+    )
+
+    assert any("not reachable from develop" in item for item in violations)
+    assert not any("not a commit" in item for item in violations)
+
+
 def test_projection_rejects_changes_and_unlisted_deletions() -> None:
     source = {
         "a.py": ("100644", "blob", "1"),
         "b.py": ("100644", "blob", "2"),
         "AGENTS.md": ("100644", "blob", "3"),
     }
-    release = {"a.py": ("100644", "blob", "9")}
+    release = {"a.py": ("100755", "blob", "1")}
     violations = gate.validate_projection(source, release)
     assert any("changes a path" in item for item in violations)
     assert any("deletes a path outside" in item for item in violations)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("docs/design.md", True),
+        ("docs/changelog/v0.2.0.md", False),
+        ("docs/changelog-old/x.md", True),
+        ("docs/Changelog/a.md", False),
+        ("AGENTS.md", True),
+        ("Agents.md", True),
+        (".agents/skills/x", True),
+        (".Agents/x", True),
+        ("README.md", False),
+    ],
+)
+def test_development_only_paths(path: str, expected: bool) -> None:
+    assert gate.is_development_only_path(path) == expected
 
 
 @pytest.mark.parametrize(
@@ -203,6 +348,13 @@ def test_projection_rejects_changes_and_unlisted_deletions() -> None:
             False,
             "must equal",
         ),
+        (
+            "release/v0.2.0",
+            {"pyproject.toml": '[project]\nversion = "0.2.0"\n'},
+            {},
+            False,
+            "manifest",
+        ),
     ],
 )
 def test_version_identity(
@@ -215,6 +367,91 @@ def test_version_identity(
         assert violations == []
     else:
         assert any(expected in item for item in violations)
+
+
+def test_the_workflow_commands_reach_a_verdict(project, tmp_path: Path) -> None:
+    root = project("python")
+    source, _ = prepare_release(root, "0.2.0")
+    call(root, "git", "branch", "-f", "pr-head", "release/v0.2.0")
+    head = call(root, "git", "rev-parse", "pr-head").stdout.strip()
+    remote = tmp_path / "origin.git"
+    assert call(tmp_path, "git", "init", "-q", "--bare", str(remote)).returncode == 0
+    push = call(
+        root,
+        "git",
+        "push",
+        "-q",
+        str(remote),
+        "develop",
+        "master",
+        "refs/heads/pr-head:refs/pull/1/head",
+    )
+    assert push.returncode == 0, push.stdout
+    policy = tmp_path / "policy"
+    assert call(tmp_path, "git", "init", "-q", "--bare", str(policy)).returncode == 0
+    call(policy, "git", "remote", "add", "origin", str(remote))
+    assert (
+        call(
+            policy,
+            "git",
+            "fetch",
+            "-q",
+            "--no-tags",
+            "origin",
+            "+refs/heads/develop:refs/heads/develop",
+        ).returncode
+        == 0
+    )
+    script = call(policy, "git", "show", "refs/heads/develop:.github/scripts/run-master-gate.sh")
+    assert script.returncode == 0, script.stdout
+    runner = tmp_path / "run-master-gate.sh"
+    runner.write_text(script.stdout)
+    event_path = tmp_path / "event.json"
+    event_path.write_text(
+        json.dumps(event(root, "release/v0.2.0", f"Develop-Source-SHA: {source}", head_sha=head))
+    )
+
+    ok = call(tmp_path, "sh", str(runner), str(policy), str(event_path), "1")
+
+    assert ok.returncode == 0, ok.stdout
+    assert "master merge gate: OK" in ok.stdout
+
+    bad = call(root, "git", "rev-parse", "feat/x").stdout.strip()
+    assert (
+        call(
+            root, "git", "push", "-q", str(remote), "refs/heads/feat/x:refs/pull/2/head"
+        ).returncode
+        == 0
+    )
+    event_path.write_text(json.dumps(event(root, "feat/x", "", head_sha=bad)))
+
+    rejected = call(tmp_path, "sh", str(runner), str(policy), str(event_path), "2")
+
+    assert rejected.returncode != 0
+    assert "master accepts only" in rejected.stdout
+
+
+def test_tag_creates_the_release_tag_on_origin_master(project) -> None:
+    root = project("python")
+    master = call(root, "git", "rev-parse", "master").stdout.strip()
+    assert call(root, "git", "update-ref", "refs/remotes/origin/master", master).returncode == 0
+
+    result = call(root, ".agents/bin/agent-release", "tag")
+
+    assert result.returncode == 0, result.stdout
+    assert call(root, "git", "rev-parse", "release-v0.1.0^{commit}").stdout.strip() == master
+    again = call(root, ".agents/bin/agent-release", "tag")
+    assert again.returncode != 0
+    assert "already exists" in again.stdout
+
+
+def test_tag_requires_a_fetched_origin_master(project) -> None:
+    root = project("python")
+
+    result = call(root, ".agents/bin/agent-release", "tag")
+
+    assert result.returncode != 0
+    assert "fetch origin first" in result.stdout
 
 
 def test_the_project_rules_list_every_forbidden_path() -> None:

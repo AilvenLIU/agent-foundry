@@ -59,6 +59,7 @@ def test_a_project_starts_on_develop_with_a_sanitised_master(tmp_path: Path) -> 
     assert all(not path.startswith(".agents/") for path in master)
     assert ".githooks/pre-commit" in master
     assert ".github/workflows/master-merge-gate.yml" in master
+    assert ".github/scripts/run-master-gate.sh" in master
     assert "pyproject.toml" in master
     assert "pyproject.toml" in develop
     merge_base = call(root, "git", "merge-base", "master", "develop").stdout.strip()

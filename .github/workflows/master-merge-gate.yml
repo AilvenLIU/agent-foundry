@@ -18,48 +18,27 @@ permissions:
 jobs:
   master-merge-gate:
     name: master-merge-gate
+    # The template source repository carries development-stage paths on its master branch by
+    # design. Renaming or transferring that repository means updating this value.
+    if: github.repository != 'AilvenLIU/agent-foundry'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check whether this repository enforces the gate
-        id: scope
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init --quiet probe
-          git -C probe remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
-          git -C probe -c http.extraheader="AUTHORIZATION: basic ${auth}" \
-            fetch --quiet --depth=1 origin refs/heads/master:refs/heads/master
-          if git -C probe cat-file -e master:templates/python/AGENTS.md 2>/dev/null; then
-            echo "applicable=false" >> "$GITHUB_OUTPUT"
-            echo "This repository is the template source; the gate governs generated projects."
-          else
-            echo "applicable=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Enforce the master branch policy
-        if: steps.scope.outputs.applicable == 'true'
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          git init --quiet policy
+          # GitHub runs this workflow from the default branch (develop), so the trusted script is
+          # taken from that same ref. Pull-request code is never checked out or executed: the pull
+          # head, master, develop and tags enter a bare object store only.
+          git init --quiet --bare policy
           git -C policy remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
           git -C policy config http.extraheader "AUTHORIZATION: basic ${auth}"
-          # Fetch objects only: pull-request code is never checked out or executed, and the
-          # gate runs the copy of the script that lives on the trusted master branch.
-          git -C policy fetch --quiet --no-tags origin \
-            +refs/heads/master:refs/heads/master \
-            "+refs/pull/${PR_NUMBER}/head:refs/heads/pr-head"
-          git -C policy fetch --quiet --no-tags --filter=blob:none origin \
-            +refs/heads/develop:refs/heads/develop || echo "no develop branch to fetch"
-          git -C policy fetch --quiet --no-tags origin '+refs/tags/*:refs/tags/*' \
-            || echo "no tags to fetch"
-          python3 policy/.github/scripts/master-merge-gate.py gate \
-            --event-path "${GITHUB_EVENT_PATH}" --repo policy
+          git -C policy fetch --quiet --no-tags origin +refs/heads/develop:refs/heads/develop
+          git -C policy show refs/heads/develop:.github/scripts/run-master-gate.sh \
+            > "${RUNNER_TEMP}/run-master-gate.sh"
+          bash "${RUNNER_TEMP}/run-master-gate.sh" policy "${GITHUB_EVENT_PATH}" "${PR_NUMBER}"

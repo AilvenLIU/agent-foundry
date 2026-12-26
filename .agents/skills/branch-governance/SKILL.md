@@ -5,16 +5,9 @@ description: Promote reviewed work from develop to master, cut a release or hotf
 
 # Branch Governance
 
-`develop` is the default and integration branch; `master` is production. The invariants live in
-`AGENTS.md`; this skill holds the promotion procedure, the version and tag rules, and the hosted
-settings.
-
-## Branch contract
-
-| Target | Allowed source |
-|---|---|
-| `develop` | feature, fix, refactor, perf, docs and chore branches |
-| `master` | same-repository `release/v<x.y.z>`, `hotfix/v<x.y.z>` |
+The branch invariants are in `AGENTS.md`. This skill holds the release-time rules: where the
+version comes from and how it rises, the tag rules, the promotion and hotfix procedures, the
+hosted settings and how an existing project adopts the model.
 
 ## Versions and tags
 
@@ -23,17 +16,20 @@ settings.
   C++ and hybrid projects, mirrored in `pyproject.toml` for hybrid. It is `<major>.<minor>.<patch>`
   with no pre-release or build suffix.
 - One version names the release branch `release/v<x.y.z>`, a hotfix branch `hotfix/v<x.y.z>` and
-  the tag `release-v<x.y.z>`. A branch name other than `release/v<x.y.z>` or `hotfix/v<x.y.z>` is
-  refused for `master`.
+  the tag `release-v<x.y.z>`.
 - A candidate version must be strictly greater than the version on `master`. The only equality is a
   new project's first release: while `master` is still the generator's initial commit, the first
   release may carry the initial version, `release/v0.1.0` tagged `release-v0.1.0`.
 - A released version is never reused, even after its branch or tag was deleted: the candidate must
-  rise above the version on `master`, and a release branch or tag that already exists blocks a new
-  candidate for the same version.
-- The tag is created on the merged `master` commit after every required deployment gate for that
-  exact commit has succeeded. Never tag a release branch, and never tag a `master` commit whose
-  deployment has not succeeded. Automation creates the tag, not a person.
+  rise above the version on `master`. `agent-release prepare` refuses a version whose release
+  branch (local or fetched remote-tracking) or tag already exists; the gate refuses a version
+  whose tag exists; hosted rules refuse updates and deletions of release refs.
+- The tag is named `release-v<x.y.z>` and created on the merged `master` commit only after every
+  required deployment gate for that exact commit has succeeded. After that deployment, the
+  project's deployment job or a maintainer runs `.agents/bin/agent-release tag` on a clone with
+  `origin/master` fetched: it reads the version from that commit's manifest, refuses an existing
+  tag and creates the tag once, without retyping the name. Never tag a release branch, and never
+  tag a `master` commit whose deployment has not succeeded.
 - The tag is create-only: it is never moved, deleted or re-pointed. A correction takes the next
   version. An operational deployment id such as `master-<timestamp>-<sha>` is not a Git tag.
 
@@ -48,32 +44,60 @@ settings.
 3. Push the printed commit to the printed ref without force.
 4. Open the single release PR, `release/v<x.y.z>` to `master`. Its body carries the printed
    `Develop-Source-SHA: <40-character SHA>` line and the validation evidence run on `develop`.
-5. Merge after `master-merge-gate` and the project's validation pass, then deploy. After the
-   deployment of that `master` commit succeeds, create the tag once as above. Never hand-edit a
+5. Merge after `master-merge-gate` and the project's validation pass, then deploy. The tag rules
+   above govern the tag once the deployment of that `master` commit succeeds. Never hand-edit a
    release tree or recycle a release ref.
 
 ## Emergency hotfix
 
 Prefer a fix on `develop` and the release flow. Cut `hotfix/v<x.y.z>` from `master` only when
-`develop` has diverged too far to ship safely. The tree has no agent tooling, so reach the branch
-through a PR from a working branch after enabling `.githooks`, run every check that remains
-available, and put one `Hotfix-Validation-Tradeoff: <checks run and omissions>` line in the PR
-body. Do not claim the local gate ran. After the merge, back-merge the functional fix into
-`develop` by a PR, using a merge or cherry-pick and never a rebase.
+`develop` has diverged too far to ship safely. The hotfix bumps the patch component in its branch's
+manifest, and the back-merge carries the version bump with the functional fix. The tree has no
+agent tooling, so reach the branch through a PR from a working branch after enabling `.githooks`,
+run every check that remains available, and put one
+`Hotfix-Validation-Tradeoff: <checks run and omissions>` line in the PR body. Do not claim the
+local gate ran. After the merge, carry the fix back to `develop` by a PR from a feature branch
+that cherry-picks the fix commit; never merge `master` or the hotfix branch into `develop` and
+never rebase, because a release commit is a deletion projection that would delete the
+development-stage paths from `develop`.
 
 ## Hosted settings
 
 Repository files cannot set these; the repository owner does them once in the host settings:
 
-- make `develop` the default branch and require a PR for `develop`, `master`, `release/*` and
-  `hotfix/*`;
+- make `develop` the default branch, require a PR for `develop`, `master`, `release/*` and
+  `hotfix/*`, and protect `develop` from deletion;
 - block direct pushes, force pushes and deletions on `master`, `release/*` and `hotfix/*`, and let
   the creation of a new `release/*` ref succeed while refusing later updates;
-- require `master-merge-gate` and the project's validation check for every PR to `master`.
+- require `master-merge-gate` for every PR to `master`, and the project's own validation check
+  when the project has one;
+- require a review on every PR to `master`; with a single maintainer, that person records in the PR
+  that they have reviewed it;
+- protect `.github/workflows/master-merge-gate.yml`, `.github/scripts/run-master-gate.sh` and
+  `.github/scripts/master-merge-gate.py` on `develop` with the host's rules, because GitHub runs
+  this `pull_request_target` workflow from the default branch and a checked-in workflow cannot
+  stop an authorised maintainer changing the gate later;
+- in a public repository, allow this workflow's `pull_request_target` event in the repository's
+  Actions event policy; otherwise the gate does not run and its required check never reports;
+- protect `release-v*` tags against updates and deletions.
 
 ## Adopt an existing project
 
-1. Sync the tooling and gate files as the `create-project` skill describes, on a PR to `develop`.
-2. Create `develop` from the current default branch if there is none, and make it the default.
-3. Cut the first `release/v<x.y.z>` from `develop`: merging its PR removes the development-stage
-   paths still on `master`.
+1. Create `develop` from the current default branch (`main`, or `master` where the project already
+   has one) and keep an existing `master`; if there is none, create it at the same commit. Make
+   `develop` the default branch in the host settings, then delete `main` once it is no longer the
+   default.
+
+   ```bash
+   git switch main            # or master
+   git branch develop
+   git branch master          # only when master does not exist yet
+   git push -u origin develop master
+   ```
+
+2. On a feature branch from `develop`, sync the tooling and gate files as the `create-project` skill
+   describes, and open the PR to `develop`.
+3. If `master` is no longer the generator's initial commit, first raise the manifest version on
+   `develop` above the version on `master`. Then cut the first release with
+   `.agents/bin/agent-release prepare`. Merging its `release/v<x.y.z>` PR removes the
+   development-stage paths still on `master`.
