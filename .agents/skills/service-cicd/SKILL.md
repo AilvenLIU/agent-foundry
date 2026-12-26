@@ -32,7 +32,7 @@ validate -> build once -> store locally -> deploy (protected) -> verify -> tag
 
 GitHub Actions artefact storage is off by default for every purpose: build output, tests,
 diagnostics, deployment and rollback. Artefacts go to a fixed store on the build server; read
-[artifact-store.md](references/artifact-store.md) before moving bytes between jobs or hosts.
+[artefact-store.md](references/artefact-store.md) before moving bytes between jobs or hosts.
 
 - `actions/upload-artifact`, `actions/download-artifact` and the equivalent API or CLI need both a
   technical reason why the store or a direct transfer cannot work and the user's explicit request

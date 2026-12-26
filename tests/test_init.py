@@ -6,7 +6,14 @@ import init
 import pytest
 from conftest import call
 
-COMMON = {"branch-governance", "deploy-service", "evidence-governance", "roadmap", "service-cicd"}
+COMMON = {
+    "branch-governance",
+    "deploy-service",
+    "evidence-governance",
+    "roadmap",
+    "self-evolving-systems",
+    "service-cicd",
+}
 
 
 @pytest.mark.parametrize(

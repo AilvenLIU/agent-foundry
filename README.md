@@ -40,6 +40,7 @@ python3 .agents/skills/create-project/scripts/init.py /path/to/project --type py
 | `branch-governance` | Promoting a release from `develop` to `master`, hotfixes, hosted branch rules |
 | `service-cicd`, `deploy-service` | Decisions on CI/CD, artefact storage, runners and host deployment |
 | `evidence-governance` | Rules for studies, benchmarks, archives and acceptance reviews |
+| `self-evolving-systems` | Designing experience-based evolution, governed change, evidence gates and automatic modes |
 | `cuda` | Error, memory, numerics and test pitfalls (projects with CUDA) |
 | `python-bindings` | The nanobind boundary and wheels (hybrid projects) |
 | `python-env` | Repairing pyenv and Poetry (projects with Python) |
