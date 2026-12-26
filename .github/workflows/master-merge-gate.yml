@@ -1,0 +1,65 @@
+name: Master merge gate
+
+on:
+  pull_request_target:
+    branches:
+      - master
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - ready_for_review
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  master-merge-gate:
+    name: master-merge-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check whether this repository enforces the gate
+        id: scope
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init --quiet probe
+          git -C probe remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
+          git -C probe -c http.extraheader="AUTHORIZATION: basic ${auth}" \
+            fetch --quiet --depth=1 origin refs/heads/master:refs/heads/master
+          if git -C probe cat-file -e master:templates/python/AGENTS.md 2>/dev/null; then
+            echo "applicable=false" >> "$GITHUB_OUTPUT"
+            echo "This repository is the template source; the gate governs generated projects."
+          else
+            echo "applicable=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Enforce the master branch policy
+        if: steps.scope.outputs.applicable == 'true'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git init --quiet policy
+          git -C policy remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
+          git -C policy config http.extraheader "AUTHORIZATION: basic ${auth}"
+          # Fetch objects only: pull-request code is never checked out or executed, and the
+          # gate runs the copy of the script that lives on the trusted master branch.
+          git -C policy fetch --quiet --no-tags origin \
+            +refs/heads/master:refs/heads/master \
+            "+refs/pull/${PR_NUMBER}/head:refs/heads/pr-head"
+          git -C policy fetch --quiet --no-tags --filter=blob:none origin \
+            +refs/heads/develop:refs/heads/develop || echo "no develop branch to fetch"
+          git -C policy fetch --quiet --no-tags origin '+refs/tags/*:refs/tags/*' \
+            || echo "no tags to fetch"
+          python3 policy/.github/scripts/master-merge-gate.py gate \
+            --event-path "${GITHUB_EVENT_PATH}" --repo policy

@@ -4,7 +4,7 @@
 branch=$(git symbolic-ref --quiet --short HEAD)
 if git rev-parse --quiet --verify HEAD >/dev/null; then
   case $branch in
-  main | master)
+  main | master | develop | release/* | hotfix/*)
     echo "commit rejected: work on a feature branch, not on $branch" >&2
     exit 1
     ;;

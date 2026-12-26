@@ -10,8 +10,9 @@ by what it does there. The rules in `templates/common/AGENTS.md` apply here too:
   generator joins, and `files/`, the scaffold. `@PROJECT@`, `@PACKAGE@` and `@LANGUAGES@` are filled
   in, and the suffix `.in`, which hides a file from tools here, is dropped.
 - `.agents/skills/<name>/SKILL.md`: the skills. `.claude/skills/<name>` is a symlink to each.
-- `.agents/bin/`: the gate, the commit wrapper and the roadmap tool, each self-contained.
+- `.agents/bin/`: the gate, the commit wrapper, the release builder and the roadmap tool.
 - `.githooks/`: enable with `git config core.hooksPath .githooks`.
+- `.github/`: the `master` merge gate workflow and its script, copied into generated projects.
 
 ## Editing the instructions
 
@@ -27,6 +28,8 @@ by what it does there. The rules in `templates/common/AGENTS.md` apply here too:
   fork keeps its upstream's.
 - User-facing text is British English.
 - Work on a feature branch and open a PR to `master`.
+- The `develop`/`master` branch model in `templates/common/AGENTS.md` applies to generated
+  projects, not to this template repository.
 
 Run `python3 -m pytest` and `ruff check .` after a change to the tools, the templates or the
 generator.

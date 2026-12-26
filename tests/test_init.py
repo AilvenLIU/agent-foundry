@@ -6,7 +6,7 @@ import init
 import pytest
 from conftest import call
 
-COMMON = {"deploy-service", "evidence-governance", "roadmap", "service-cicd"}
+COMMON = {"branch-governance", "deploy-service", "evidence-governance", "roadmap", "service-cicd"}
 
 
 @pytest.mark.parametrize(
@@ -44,6 +44,25 @@ def test_a_project_has_the_skills_and_files_of_its_kind(
         assert f"LANGUAGES {languages})" in (root / "CMakeLists.txt").read_text()
     assert call(root, "git", "status", "--porcelain").stdout == ""
     assert call(root, "git", "config", "core.hooksPath").stdout.strip() == ".githooks"
+
+
+def test_a_project_starts_on_develop_with_a_sanitised_master(tmp_path: Path) -> None:
+    root = tmp_path / "demo"
+    init.create_project(root, "python")
+
+    assert call(root, "git", "symbolic-ref", "--short", "HEAD").stdout.strip() == "develop"
+    develop = set(call(root, "git", "ls-tree", "-r", "--name-only", "develop").stdout.split())
+    master = set(call(root, "git", "ls-tree", "-r", "--name-only", "master").stdout.split())
+    assert {"AGENTS.md", "CLAUDE.md", ".agents/bin/agent-commit"} <= develop
+    assert "AGENTS.md" not in master
+    assert "CLAUDE.md" not in master
+    assert all(not path.startswith(".agents/") for path in master)
+    assert ".githooks/pre-commit" in master
+    assert ".github/workflows/master-merge-gate.yml" in master
+    assert "pyproject.toml" in master
+    assert "pyproject.toml" in develop
+    merge_base = call(root, "git", "merge-base", "master", "develop").stdout.strip()
+    assert merge_base == call(root, "git", "rev-parse", "master").stdout.strip()
 
 
 def test_a_directory_with_content_is_left_alone(tmp_path: Path) -> None:

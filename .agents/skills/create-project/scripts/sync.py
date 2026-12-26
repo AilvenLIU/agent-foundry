@@ -20,7 +20,14 @@ from pathlib import Path
 
 FOUNDRY = Path(__file__).resolve().parents[4]
 # .codex is no longer generated; it stays in scope so that old copies are removed.
-SCOPE = (".agents", ".claude", ".codex", ".githooks")
+SCOPE = (
+    ".agents",
+    ".claude",
+    ".codex",
+    ".githooks",
+    ".github/workflows/master-merge-gate.yml",
+    ".github/scripts/master-merge-gate.py",
+)
 CANDIDATES = 60
 
 

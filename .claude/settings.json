@@ -8,6 +8,7 @@
     "allow": [
       "Bash(.agents/bin/agent-precommit)",
       "Bash(.agents/bin/agent-commit *)",
+      "Bash(.agents/bin/agent-release *)",
       "Bash(.agents/bin/agent-roadmap *)",
       "Bash(cmake --build *)",
       "Bash(ctest *)",
