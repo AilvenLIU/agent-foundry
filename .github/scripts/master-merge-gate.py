@@ -405,8 +405,8 @@ def tag_release(repo: Path, commit_ref: str | None) -> list[str]:
     target = master if commit_ref is None else resolve(repo, commit_ref)
     if target is None:
         return [f"cannot resolve commit {commit_ref}"]
-    if not is_ancestor(repo, target, master):
-        return [f"commit {target} is not on origin/{MASTER_BRANCH}"]
+    if target not in run_git(repo, "rev-list", "--first-parent", master).split():
+        return [f"commit {target} is not on the first-parent line of origin/{MASTER_BRANCH}"]
     if not parents(repo, target):
         return [
             f"commit {target} is the generator's initial commit; "

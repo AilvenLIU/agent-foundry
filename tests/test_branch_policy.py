@@ -589,7 +589,28 @@ def test_tag_rejects_a_commit_not_on_origin_master(project) -> None:
     result = call(root, ".agents/bin/agent-release", "tag", "--commit", develop)
 
     assert result.returncode != 0
-    assert "not on origin/master" in result.stdout
+    assert "first-parent line" in result.stdout
+
+
+def test_tag_rejects_release_and_source_commits_off_the_first_parent_line(project) -> None:
+    root = project("python")
+    source, _ = prepare_release(root, "0.2.0")
+    release = call(root, "git", "rev-parse", "release/v0.2.0").stdout.strip()
+    tree = call(root, "git", "rev-parse", "release/v0.2.0^{tree}").stdout.strip()
+    master = call(root, "git", "rev-parse", "master").stdout.strip()
+    merged = call(
+        root, "git", "commit-tree", tree, "-p", master, "-p", release, "-m", "merge release"
+    ).stdout.strip()
+    assert call(root, "git", "update-ref", "refs/remotes/origin/master", merged).returncode == 0
+
+    for commit in (release, source):
+        result = call(root, ".agents/bin/agent-release", "tag", "--commit", commit)
+        assert result.returncode != 0
+        assert "first-parent line" in result.stdout
+
+    accepted = call(root, ".agents/bin/agent-release", "tag", "--commit", merged)
+    assert accepted.returncode == 0, accepted.stdout
+    assert call(root, "git", "rev-parse", "release-v0.2.0^{commit}").stdout.strip() == merged
 
 
 def test_tag_refuses_the_initial_master_commit(project) -> None:

@@ -34,8 +34,8 @@ hosted settings and how an existing project adopts the model.
   `python3 .github/scripts/master-merge-gate.py tag --commit <sha> --repo .`. A maintainer runs
   `.agents/bin/agent-release tag` from a checkout of `develop`, optionally with `--commit <sha>`.
   Without `--commit` the commit is the tip of `origin/master`.
-  The commit must lie on `origin/master`, must not be the generator's initial commit, and its
-  manifest must pass the same version checks as a release.
+  The commit must be on the first-parent history of `origin/master`, must not be the generator's
+  initial commit, and its manifest must pass the same version checks as a release.
 - The command reads the version from that commit's manifest, creates the local tag only and prints
   a push command; push the printed tag ref without force. A rerun on a commit already carrying the
   tag succeeds without change; a tag on another commit is refused, and a released version is never
@@ -105,6 +105,7 @@ ruleset, and the event policy in the Actions settings:
    git branch develop
    git branch master              # only when master does not exist yet
    git push -u origin develop master
+   git switch develop
    git push origin --delete main  # only when the project has main
    git branch -d main             # only when main exists locally
    ```
